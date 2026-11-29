@@ -1,0 +1,62 @@
+version: 2
+
+# Weekly, grouped, and a week behind each release: a version that turns out to be compromised or broken
+# is usually pulled within days, before Dependabot proposes it. Security updates skip the cooldown.
+updates:
+  # Every workflow's action is pinned to a commit SHA; Dependabot moves the SHA and its version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: Bump
+
+  # gradle/libs.versions.toml, the build-logic plugins and the Gradle wrapper.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      kotlin-toolchain:
+        patterns:
+          - org.jetbrains.kotlin*
+          - org.jetbrains.dokka*
+      everything-else:
+        patterns: ['*']
+        exclude-patterns:
+          - org.jetbrains.kotlin*
+          - org.jetbrains.dokka*
+    ignore:
+      # Each library minor version targets exactly one SDK minor version: an SDK minor bump is a
+      # deliberate release, not a dependency update.
+      - dependency-name: io.modelcontextprotocol:*
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # Pinned to what the SDK brings, so they move with the SDK.
+      - dependency-name: org.jetbrains.kotlinx:kotlinx-io-core
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: io.github.oshai:kotlin-logging
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # A major Ktor or kotlinx release would raise the floor for every adopter.
+      - dependency-name: io.ktor:*
+        update-types: [version-update:semver-major]
+      - dependency-name: org.jetbrains.kotlinx:*
+        update-types: [version-update:semver-major]
+    commit-message:
+      prefix: Bump
+
+  # The conformance suite is pinned on purpose and bumped by hand together with its baselines; only its
+  # own dependencies get security updates.
+  - package-ecosystem: npm
+    directory: /.github/conformance
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 0

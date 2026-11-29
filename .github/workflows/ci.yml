@@ -6,9 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push supersedes a pull request's run; runs on main always finish, since they write the cache.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,6 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +62,7 @@ jobs:
   conformance:
     name: MCP conformance (both eras, one endpoint)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,3 +124,47 @@ jobs:
             ${{ runner.temp }}/conformance/
             ${{ runner.temp }}/server.log
           retention-days: 7
+
+  # actionlint for syntax, expressions and shellcheck on run: scripts; zizmor for workflow security
+  # (template injection, credential persistence, unpinned actions, over-broad permissions).
+  workflow-lint:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: >
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
+
+      # Plain output, so it also works on pull requests from forks, whose token can't upload SARIF.
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
+
+  # The one check the main ruleset requires, so renaming a job or a matrix entry never leaves the
+  # ruleset waiting for a check that no longer reports.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [build, conformance, workflow-lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::A required job ended with: $result"
+              exit 1
+            fi
+          done
