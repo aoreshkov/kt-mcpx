@@ -13,7 +13,7 @@ kotlinxSerialization = "1.13.0"
 # What kotlin-sdk-core 0.16.0 brings; declared because kt-mcpx-stdio takes its Source and Sink.
 kotlinxIo = "0.9.3"
 # What kotlin-sdk-core 0.16.0 brings; the fixture server silences its stdout banner in --stdio mode.
-kotlinLogging = "8.0.4"
+kotlinLogging = "8.0.7"
 
 [libraries]
 # Build (gradle-plugin classpath for build-logic convention plugins)
