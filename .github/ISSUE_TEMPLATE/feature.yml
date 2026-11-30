@@ -1,0 +1,32 @@
+name: Feature request
+description: Something the bridge should serve, or a way it should behave.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        kt-mcpx is meant to be deleted once the Kotlin SDK serves both eras itself, so its scope is
+        narrow: serving MCP 2026-07-28 to an SDK `Server` that already exists. Requests outside that scope
+        are closed with a pointer to the [Kotlin SDK](https://github.com/modelcontextprotocol/kotlin-sdk/issues).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you can't do today, and the part of the 2026-07-28 specification involved, if any.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How it could work. Adopters keep the SDK's registration APIs, so tool, resource and prompt code shouldn't need a kt-mcpx type.
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This is about serving both eras through kt-mcpx, not something the SDK alone should do.
+          required: true
