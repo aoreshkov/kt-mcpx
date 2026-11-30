@@ -4,6 +4,10 @@ jdk = "25"
 kotlin = "2.4.21"
 # Renders the KDoc that becomes each published module's -javadoc jar (Maven Central requires one).
 dokka = "2.3.0"
+# Build-time only, never a dependency of a published module: patched versions of libraries the build
+# tools bring in vulnerable versions (Dokka's Jackson, the Kotlin Gradle plugin's Bouncy Castle).
+jacksonBuild = "2.22.4"
+bouncycastleBuild = "1.87"
 
 # Each library minor version is built against exactly one SDK minor version (README matrix).
 mcpKotlinSdk = "0.16.0"
@@ -19,6 +23,9 @@ kotlinLogging = "8.0.4"
 # Build (gradle-plugin classpath for build-logic convention plugins)
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 dokka-gradle-plugin = { module = "org.jetbrains.dokka:dokka-gradle-plugin", version.ref = "dokka" }
+jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version.ref = "jacksonBuild" }
+bouncycastle-bcpg = { module = "org.bouncycastle:bcpg-jdk18on", version.ref = "bouncycastleBuild" }
+bouncycastle-bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastleBuild" }
 
 mcp-server = { module = "io.modelcontextprotocol:kotlin-sdk-server", version.ref = "mcpKotlinSdk" }
 mcp-client = { module = "io.modelcontextprotocol:kotlin-sdk-client", version.ref = "mcpKotlinSdk" }

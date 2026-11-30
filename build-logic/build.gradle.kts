@@ -7,4 +7,6 @@ plugins {
 dependencies {
     implementation(libs.kotlin.gradle.plugin)
     implementation(libs.dokka.gradle.plugin)
+    // Dokka's Jackson, raised to a patched version.
+    implementation(platform(libs.jackson.bom))
 }
