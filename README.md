@@ -1,5 +1,10 @@
 # kt-mcpx
 
+[![CI](https://github.com/aoreshkov/kt-mcpx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aoreshkov/kt-mcpx/actions/workflows/ci.yml?query=branch%3Amain)
+[![Maven Central](https://img.shields.io/maven-central/v/app.oreshkov.ktmcpx/kt-mcpx-core)](https://central.sonatype.com/artifact/app.oreshkov.ktmcpx/kt-mcpx-core)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/aoreshkov/kt-mcpx/badge)](https://scorecard.dev/viewer/?uri=github.com/aoreshkov/kt-mcpx)
+[![License](https://img.shields.io/github/license/aoreshkov/kt-mcpx)](LICENSE)
+
 A dual-era bridge for MCP servers built on the Kotlin SDK.
 
 kt-mcpx lets a server built on the official Kotlin SDK answer MCP 2026-07-28 requests while its legacy

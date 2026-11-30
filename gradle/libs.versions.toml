@@ -4,6 +4,8 @@ jdk = "25"
 kotlin = "2.4.21"
 # Renders the KDoc that becomes each published module's -javadoc jar (Maven Central requires one).
 dokka = "2.3.0"
+# Writes each published module's CycloneDX SBOM, published next to its jar.
+cyclonedx = "3.6.1"
 # Build-time only, never a dependency of a published module: patched versions of libraries the build
 # tools bring in vulnerable versions (Dokka's Jackson, the Kotlin Gradle plugin's Bouncy Castle).
 jacksonBuild = "2.22.4"
@@ -23,6 +25,8 @@ kotlinLogging = "8.0.4"
 # Build (gradle-plugin classpath for build-logic convention plugins)
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 dokka-gradle-plugin = { module = "org.jetbrains.dokka:dokka-gradle-plugin", version.ref = "dokka" }
+# From the Gradle Plugin Portal; not on Maven Central.
+cyclonedx-gradle-plugin = { module = "org.cyclonedx:cyclonedx-gradle-plugin", version.ref = "cyclonedx" }
 jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version.ref = "jacksonBuild" }
 bouncycastle-bcpg = { module = "org.bouncycastle:bcpg-jdk18on", version.ref = "bouncycastleBuild" }
 bouncycastle-bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastleBuild" }
