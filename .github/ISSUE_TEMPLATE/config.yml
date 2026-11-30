@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/aoreshkov/kt-mcpx/security/advisories/new
+    about: Privately, through GitHub. Please don't open a public issue (see SECURITY.md).
+  - name: Kotlin SDK issues
+    url: https://github.com/modelcontextprotocol/kotlin-sdk/issues
+    about: Anything that isn't specific to serving both MCP eras through kt-mcpx, including legacy-only behaviour, which the SDK handles.
+  - name: MCP specification questions
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/discussions
+    about: Questions about what the protocol itself requires.

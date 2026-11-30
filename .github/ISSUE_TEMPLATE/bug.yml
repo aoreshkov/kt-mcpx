@@ -1,0 +1,81 @@
+name: Bug report
+description: kt-mcpx answers a request wrongly, fails, or doesn't build.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        kt-mcpx bridges MCP 2026-07-28 requests into a Kotlin SDK `Server`; legacy traffic stays on the
+        SDK. If the problem shows up without kt-mcpx too, it belongs in the
+        [Kotlin SDK](https://github.com/modelcontextprotocol/kotlin-sdk/issues).
+        Security problems go through [private reporting](https://github.com/aoreshkov/kt-mcpx/security/advisories/new), not here.
+
+  - type: input
+    id: version
+    attributes:
+      label: kt-mcpx version
+      placeholder: 0.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: sdk
+    attributes:
+      label: Kotlin SDK and Ktor versions
+      placeholder: SDK 0.16.0, Ktor 3.x
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      options:
+        - Streamable HTTP (dualEra)
+        - stdio (serveDualEraStdio)
+        - Both
+    validations:
+      required: true
+
+  - type: dropdown
+    id: era
+    attributes:
+      label: Which traffic is affected?
+      options:
+        - 2026-07-28 requests (the bridge)
+        - Legacy requests (the SDK route) since adding kt-mcpx
+        - Both
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: The MCP client and its version, if one is involved.
+      placeholder: kt-mcpx-testing, the conformance suite, an MCP client...
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The request and the response you got, if you have them.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The smallest server setup and request that shows it. A `kt-mcpx-testing` test is ideal.
+      render: kotlin
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or stack trace
+      description: Remove tokens, hostnames and anything else private first.
+      render: text
