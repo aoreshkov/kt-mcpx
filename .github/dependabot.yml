@@ -13,8 +13,6 @@ updates:
     groups:
       actions:
         patterns: ['*']
-    commit-message:
-      prefix: Bump
 
   # gradle/libs.versions.toml, the build-logic plugins and the Gradle wrapper.
   - package-ecosystem: gradle
@@ -24,32 +22,29 @@ updates:
     cooldown:
       default-days: 7
     groups:
+      # The Kotlin compiler and Dokka; not org.jetbrains.kotlinx, which is the libraries.
       kotlin-toolchain:
         patterns:
-          - org.jetbrains.kotlin*
-          - org.jetbrains.dokka*
+          - org.jetbrains.kotlin:*
+          - org.jetbrains.dokka:*
       everything-else:
         patterns: ['*']
         exclude-patterns:
-          - org.jetbrains.kotlin*
-          - org.jetbrains.dokka*
+          - org.jetbrains.kotlin:*
+          - org.jetbrains.dokka:*
     ignore:
       # Each library minor version targets exactly one SDK minor version: an SDK minor bump is a
       # deliberate release, not a dependency update.
       - dependency-name: io.modelcontextprotocol:*
         update-types: [version-update:semver-major, version-update:semver-minor]
-      # Pinned to what the SDK brings, so they move with the SDK.
+      # Pinned to exactly what the SDK brings, patch included, so they move only with the SDK.
       - dependency-name: org.jetbrains.kotlinx:kotlinx-io-core
-        update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: io.github.oshai:kotlin-logging
-        update-types: [version-update:semver-major, version-update:semver-minor]
       # A major Ktor or kotlinx release would raise the floor for every adopter.
       - dependency-name: io.ktor:*
         update-types: [version-update:semver-major]
       - dependency-name: org.jetbrains.kotlinx:*
         update-types: [version-update:semver-major]
-    commit-message:
-      prefix: Bump
 
   # The conformance suite is pinned on purpose and bumped by hand together with its baselines; only its
   # own dependencies get security updates.

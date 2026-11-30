@@ -32,6 +32,15 @@ dependencies {
     "testImplementation"(kotlin("test"))
 }
 
+// The Kotlin Gradle plugin resolves Bouncy Castle for its library publishing validation tasks, which
+// this build never runs (signing uses Gradle's own copy). Raised to a patched version anyway, so the
+// dependency graph carries no vulnerable copy.
+configurations.matching { it.name == "kotlinBouncyCastleConfiguration" }.configureEach {
+    for (alias in listOf("bouncycastle-bcpg", "bouncycastle-bcpkix")) {
+        dependencyConstraints.add(project.dependencies.constraints.create(libs.findLibrary(alias).get().get()))
+    }
+}
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
 }
