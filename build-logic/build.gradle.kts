@@ -10,4 +10,8 @@ dependencies {
     implementation(libs.cyclonedx.gradle.plugin)
     // Dokka's Jackson, raised to a patched version.
     implementation(platform(libs.jackson.bom))
+    constraints {
+        // The CycloneDX plugin's Guava, raised to a patched version.
+        implementation(libs.guava)
+    }
 }
