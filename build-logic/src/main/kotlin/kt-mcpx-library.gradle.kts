@@ -42,6 +42,13 @@ dokka {
     }
 }
 
+// Dokka resolves its generator (dokka-core, dokka-base) separately from the plugin classpath, with the
+// same vulnerable Jackson; raised to the patched version build-logic uses. Build-time only.
+val jacksonBom = the<VersionCatalogsExtension>().named("libs").findLibrary("jackson-bom").get()
+dependencies {
+    "dokkaHtmlGeneratorRuntime"(platform(jacksonBom))
+}
+
 // Maven Central requires a javadoc artifact; for Kotlin that's the rendered KDoc.
 val javadocJar = tasks.register<Jar>("javadocJar") {
     group = LifecycleBasePlugin.BUILD_GROUP
