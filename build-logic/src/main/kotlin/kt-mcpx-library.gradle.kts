@@ -5,12 +5,16 @@
 // the bundle that goes to the Maven Central Portal. Signing is required only when the signing key is
 // set, so local publications need no keys.
 
+import org.cyclonedx.gradle.CyclonedxDirectTask
+import org.cyclonedx.model.Component
+
 plugins {
     id("kt-mcpx-jvm")
     `java-library`
     `maven-publish`
     signing
     id("org.jetbrains.dokka")
+    id("org.cyclonedx.bom")
 }
 
 kotlin {
@@ -57,6 +61,15 @@ val javadocJar = tasks.register<Jar>("javadocJar") {
     from(tasks.named("dokkaGeneratePublicationHtml"))
 }
 
+// The module's CycloneDX SBOM: what an adopter's runtime classpath gets from it, published as the
+// -cyclonedx.json artifact (signed with the rest) and attached to the GitHub release.
+val sbom = tasks.named<CyclonedxDirectTask>("cyclonedxDirectBom") {
+    includeConfigs = listOf("runtimeClasspath")
+    projectType = Component.Type.LIBRARY
+    xmlOutput.unsetConvention()
+    jsonOutput = layout.buildDirectory.file("reports/cyclonedx-direct/${project.name}-${project.version}-cyclonedx.json")
+}
+
 val licenseFile = rootProject.layout.projectDirectory.file("LICENSE")
 tasks.withType<Jar>().configureEach {
     into("META-INF") {
@@ -82,6 +95,11 @@ publishing {
         register<MavenPublication>("maven") {
             from(components["java"])
             artifact(javadocJar)
+            artifact(sbom.flatMap { it.jsonOutput }) {
+                classifier = "cyclonedx"
+                extension = "json"
+                builtBy(sbom)
+            }
             pom {
                 name.set(project.name)
                 description.set(project.provider { project.description ?: project.name })

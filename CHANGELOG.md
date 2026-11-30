@@ -8,6 +8,12 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ## [Unreleased]
 
+### Added
+
+- Every published module has a CycloneDX SBOM of its runtime dependencies, on Maven Central as the
+  `-cyclonedx.json` artifact (signed and provenance-attested like the jar) and attached to the GitHub
+  release.
+
 ## [0.2.0] - 2026-11-27
 
 Built against Kotlin SDK 0.16, like 0.1.

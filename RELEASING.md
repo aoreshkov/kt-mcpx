@@ -48,10 +48,10 @@ credentials.
 
 5. `release.yml` runs `build` on Linux and Windows, then the `release` job waits for your approval.
    Once approved, it checks that the tag matches `version`, builds the signed bundle with `stage`,
-   checks that every file is signed and that only the four modules are in it, attests the jars, POMs
-   and module files, uploads the bundle to the Portal and waits until the Portal has validated it. The
-   run's summary names the deployment. Only then does it draft the GitHub release with the notes from
-   the changelog and the jars attached. A version with a hyphen is drafted as a pre-release.
+   checks that every file is signed and that only the four modules are in it, attests the jars, POMs,
+   module files and CycloneDX SBOMs (`-cyclonedx.json`), uploads the bundle to the Portal and waits
+   until the Portal has validated it. The run's summary names the deployment. Only then does it draft
+   the GitHub release with the notes from the changelog and the jars and SBOMs attached. A version with a hyphen is drafted as a pre-release.
 6. In the Portal, check the validated deployment and **publish** it. Wait until it shows *Published*.
 7. On GitHub, review the draft release and **publish** it.
 8. Set `version` to the next `-SNAPSHOT` in `gradle.properties`.

@@ -41,9 +41,10 @@ jobs:
           validate-wrappers: true
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      # Tests, and the ABI check of the published modules against their committed api/ dumps.
+      # Tests, the ABI check of the published modules against their committed api/ dumps, and their
+      # SBOMs, so a plugin bump that breaks them fails here rather than in a release.
       - name: Build, test and check the public API
-        run: ./gradlew build
+        run: ./gradlew build cyclonedxDirectBom
 
       - name: Upload test reports
         if: failure()

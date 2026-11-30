@@ -36,8 +36,9 @@ fixture that is never published, so it is out of scope.
 
 ## Verifying a release
 
-Every jar, POM and Gradle module file released from CI has a build provenance attestation, which
-ties it to the workflow run and commit that built it:
+Every jar, POM, Gradle module file and CycloneDX SBOM (`-cyclonedx.json`, listing what the module
+brings onto a runtime classpath) released from CI has a build provenance attestation, which ties it to
+the workflow run and commit that built it:
 
 ```shell
 gh attestation verify kt-mcpx-core-X.Y.Z.jar --repo aoreshkov/kt-mcpx

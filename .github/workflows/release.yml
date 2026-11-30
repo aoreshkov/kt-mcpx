@@ -1,7 +1,7 @@
 name: Release
 
-# A tag vX.Y.Z tests, signs, attests and uploads every published module to the Maven Central Portal,
-# then drafts the GitHub release. RELEASING.md has the one-time setup and the manual steps after.
+# A tag vX.Y.Z tests, signs, attests and uploads every published module, with its CycloneDX SBOM, to
+# the Maven Central Portal, then drafts the GitHub release. RELEASING.md has the one-time setup and the manual steps after.
 
 on:
   push:
@@ -110,7 +110,7 @@ jobs:
         run: |
           ./gradlew stage --console=plain
           # Every file the Portal gets must be signed; an unsigned bundle means the key wasn't configured.
-          unsigned=$(find "$STAGING" \( -name '*.jar' -o -name '*.pom' -o -name '*.module' \) \
+          unsigned=$(find "$STAGING" \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*.json' \) \
             -exec sh -c '[ -f "$1.asc" ] || echo "$1"' _ {} \;)
           if [ -n "$unsigned" ]; then
             echo "::error::Unsigned files: $unsigned"
@@ -132,6 +132,7 @@ jobs:
             ${{ env.STAGING }}/**/*.jar
             ${{ env.STAGING }}/**/*.pom
             ${{ env.STAGING }}/**/*.module
+            ${{ env.STAGING }}/**/*-cyclonedx.json
 
       # USER_MANAGED: the Portal validates the deployment and waits for it to be published by hand. The
       # upload returns as soon as the bundle lands and validation runs after it, so this step waits for
@@ -177,6 +178,6 @@ jobs:
           # A version with a hyphen, such as 0.1.0-rc.1, is a pre-release, so it never becomes the latest.
           prerelease=()
           case "$VERSION" in *-*) prerelease=(--prerelease);; esac
-          mapfile -t assets < <(find "$STAGING" -name '*.jar' | sort)
+          mapfile -t assets < <(find "$STAGING" \( -name '*.jar' -o -name '*-cyclonedx.json' \) | sort)
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${prerelease[@]}" \
             --title "kt-mcpx $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" "${assets[@]}"
