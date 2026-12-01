@@ -18,8 +18,8 @@ public issue, pull request or discussion for it.
 
 Include what you can of:
 
-- the affected module and version (`kt-mcpx-core`, `-ktor`, `-stdio` or `-testing`), and the Kotlin
-  SDK and Ktor versions;
+- the affected module and version (`kt-mcpx-core`, `-ktor`, `-stdio`, `-tasks` or `-testing`), and the
+  Kotlin SDK and Ktor versions;
 - the transport (Streamable HTTP or stdio) and the requests that trigger it;
 - what an attacker gains, and a minimal reproduction.
 
@@ -29,8 +29,8 @@ security advisory, with a CVE when one applies, crediting you unless you'd rathe
 
 ### Scope
 
-kt-mcpx's own code: the bridge, the Ktor route and its request selector, the stdio transport and the
-testing kit. A vulnerability in the Kotlin SDK or Ktor themselves belongs with those projects. If you
+kt-mcpx's own code: the bridge, the Ktor route and its request selector, the stdio transport, the Tasks
+extension and the testing kit. A vulnerability in the Kotlin SDK or Ktor themselves belongs with those projects. If you
 can't tell which one it is, report it here and it will be passed on. `fixture-server` is a test
 fixture that is never published, so it is out of scope.
 

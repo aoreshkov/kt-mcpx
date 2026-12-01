@@ -1,0 +1,172 @@
+package app.oreshkov.ktmcpx.tasks.internal
+
+import app.oreshkov.ktmcpx.ModernErrorCodes
+import app.oreshkov.ktmcpx.ModernMetaKeys
+import app.oreshkov.ktmcpx.extension.BridgeExtension
+import app.oreshkov.ktmcpx.extension.Detach
+import app.oreshkov.ktmcpx.extension.DetachedStart
+import app.oreshkov.ktmcpx.extension.DetachedState
+import app.oreshkov.ktmcpx.extension.ExtensionReply
+import app.oreshkov.ktmcpx.extension.ExtensionRequest
+import app.oreshkov.ktmcpx.extension.KtMcpxExtensionApi
+import app.oreshkov.ktmcpx.tasks.ModernTasks
+import app.oreshkov.ktmcpx.tasks.TasksConfig
+import io.modelcontextprotocol.kotlin.sdk.types.TaskSupport
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The Tasks extension (SEP-2663) on top of core's extension SPI: task-supporting `tools/call`s become
+ * tasks, and `tasks/get`, `tasks/update` and `tasks/cancel` serve them from a [TaskTable].
+ */
+@OptIn(KtMcpxExtensionApi::class)
+internal class TaskExtension(
+    private val config: TasksConfig,
+    clock: () -> Instant = Instant::now,
+) : BridgeExtension {
+    private val tasks = TaskTable(config.ttl, config.pollInterval, config.maxTasks, clock)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("kt-mcpx-tasks"))
+    private val sweeping = AtomicBoolean(false)
+
+    override val id: String = ModernTasks.EXTENSION_ID
+
+    override val methods: Map<String, String?> = mapOf(
+        TASKS_GET to TASK_ID,
+        TASKS_UPDATE to TASK_ID,
+        TASKS_CANCEL to TASK_ID,
+    )
+
+    override suspend fun handle(request: ExtensionRequest): ExtensionReply {
+        if (!request.declares(id)) return missingExtension()
+        val taskId = (request.params[TASK_ID] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: return invalidParams("$TASK_ID must be a string")
+        val task = tasks.get(taskId) ?: return invalidParams("Unknown or expired task: $taskId")
+        return when (request.method) {
+            TASKS_GET -> ExtensionReply.Result(task.detailed(tasks.now()))
+            TASKS_UPDATE -> update(task, request.params)
+            else -> {
+                task.cancel()
+                ACK
+            }
+        }
+    }
+
+    /**
+     * `tasks/update`: answers each held question named in `inputResponses`. Keys no question is waiting
+     * for are ignored, and the ack never says which were used: the next `tasks/get` shows that.
+     */
+    private suspend fun update(task: TaskRecord, params: JsonObject): ExtensionReply {
+        val responses = params[INPUT_RESPONSES] as? JsonObject
+            ?: return invalidParams("$INPUT_RESPONSES must be an object keyed by input request id")
+        val bad = responses.entries.firstOrNull { it.value !is JsonObject }
+        if (bad != null) return invalidParams("$INPUT_RESPONSES.${bad.key} must be an object")
+        for ((key, response) in responses) task.answer(key, response as JsonObject)
+        return ACK
+    }
+
+    override suspend fun toolCall(request: ExtensionRequest, tool: Tool?, detach: Detach): ExtensionReply? {
+        val support = tool?.execution?.taskSupport
+        if (support != TaskSupport.Optional && support != TaskSupport.Required) return null
+        val required = support == TaskSupport.Required
+        if (!request.declares(id)) return if (required) missingExtension() else null
+        if (!tasks.hasRoom()) {
+            return if (required) ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, "Too many tasks; try again later") else null
+        }
+        startSweeping()
+        return when (val start = detach.start(config.creationWindow)) {
+            is DetachedStart.Running -> {
+                val task = tasks.create(start.call)
+                scope.launch { task.follow(tasks::now) }
+                ExtensionReply.Result(task.created(tasks.now()))
+            }
+            is DetachedStart.Settled -> {
+                val reply = start.reply
+                when {
+                    // An Optional tool that ended in time answers as usual; MRTR questions go out as they are.
+                    !required || (reply is ExtensionReply.Result && reply.resultType == INPUT_REQUIRED) -> reply
+                    // A Required tool always answers with a task, here one that has already ended.
+                    else -> ExtensionReply.Result(tasks.createEnded(endOf(reply)).created(tasks.now()))
+                }
+            }
+        }
+    }
+
+    override suspend fun close() {
+        tasks.clear()
+        scope.cancel()
+    }
+
+    /** Drops expired tasks now and then, from the first task on. */
+    private fun startSweeping() {
+        if (!sweeping.compareAndSet(false, true)) return
+        val period = (config.ttl / SWEEPS_PER_TTL).coerceIn(1.seconds, 1.minutes)
+        scope.launch {
+            while (true) {
+                delay(period)
+                tasks.sweep()
+            }
+        }
+    }
+
+    private companion object {
+        const val TASKS_GET = "tasks/get"
+        const val TASKS_UPDATE = "tasks/update"
+        const val TASKS_CANCEL = "tasks/cancel"
+        const val TASK_ID = "taskId"
+        const val INPUT_RESPONSES = "inputResponses"
+        const val INPUT_REQUIRED = "input_required"
+        const val SWEEPS_PER_TTL = 4
+
+        val ACK = ExtensionReply.Result(buildJsonObject { put("resultType", "complete") })
+
+        fun invalidParams(reason: String) = ExtensionReply.Error(ModernErrorCodes.INVALID_PARAMS, "Invalid params: $reason")
+
+        fun missingExtension() = ExtensionReply.Error(
+            ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY,
+            "Missing required client capability: extensions.${ModernTasks.EXTENSION_ID}",
+            buildJsonObject {
+                put("requiredCapabilities", buildJsonObject {
+                    put("extensions", buildJsonObject { put(ModernTasks.EXTENSION_ID, JsonObject(emptyMap())) })
+                })
+            },
+        )
+
+        /** How a call that ended within the creation window ends as a task. */
+        fun endOf(reply: ExtensionReply): DetachedState.Ended = when (reply) {
+            is ExtensionReply.Result -> DetachedState.Completed(inlined(reply.result))
+            is ExtensionReply.Error -> DetachedState.Failed(
+                buildJsonObject {
+                    put("code", reply.code)
+                    put("message", reply.message)
+                    reply.data?.let { put("data", it) }
+                },
+            )
+        }
+
+        /** A `tools/call` answer as a task's `result`: no `resultType`, no server info. */
+        fun inlined(result: JsonObject): JsonObject {
+            var out = JsonObject(result - "resultType")
+            val meta = (result["_meta"] as? JsonObject)?.let { JsonObject(it - ModernMetaKeys.SERVER_INFO) }
+            out = when {
+                meta == null -> out
+                meta.isEmpty() -> JsonObject(out - "_meta")
+                else -> JsonObject(out + ("_meta" to meta))
+            }
+            return out
+        }
+    }
+}

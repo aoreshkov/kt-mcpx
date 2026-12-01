@@ -13,7 +13,7 @@ library that kt-mcp uses; it is not kt-mcp, and it is not a port of any other pr
 
 **Status:** 0.2.0. Tools, resources, resource templates, prompts, completions, MRTR
 (`input_required`) and `subscriptions/listen` work over Streamable HTTP and stdio, and every required
-2026-07-28 conformance scenario passes. The Tasks extension is planned for 0.3.
+2026-07-28 conformance scenario passes. The Tasks extension (`kt-mcpx-tasks`) is on `main`, for 0.3.0.
 
 kt-mcpx is meant to be deleted: once the Kotlin SDK serves both eras on one endpoint itself, servers
 drop the dependency, the `dualEra` line and the stdio call, and this repository is archived. Issues
@@ -27,6 +27,7 @@ From Maven Central, with the same Kotlin SDK minor version (see [Compatibility](
 dependencies {
     implementation("app.oreshkov.ktmcpx:kt-mcpx-ktor:0.2.0")  // Streamable HTTP (brings kt-mcpx-core)
     implementation("app.oreshkov.ktmcpx:kt-mcpx-stdio:0.2.0") // stdio (brings kt-mcpx-core)
+    // implementation("app.oreshkov.ktmcpx:kt-mcpx-tasks:0.3.0") // the Tasks extension, from 0.3.0
     testImplementation("app.oreshkov.ktmcpx:kt-mcpx-testing:0.2.0")
 }
 ```
@@ -44,7 +45,7 @@ dualEra("/mcp") { bridge }                 // 2026-07-28 POSTs on the same endpo
 `dualEra` matches only modern POSTs (an `Mcp-Method` header, or a 2026-07-28 `MCP-Protocol-Version`).
 Everything else on the path, including a legacy `initialize`, GET streams and DELETE, still reaches the
 SDK route. Each modern request runs through a short-lived SDK session of your `Server`, so
-per-session handlers work. Nothing outlives the request.
+per-session handlers work. Nothing outlives the request, except a [task](#tasks).
 
 On stdio, `serveDualEraStdio` replaces `StdioServerTransport`:
 
@@ -63,7 +64,8 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
 ## How it answers
 
 - `server/discover` is built from the server's own `initialize` answer. It advertises only what kt-mcpx
-  serves, so the legacy `tasks` capability is left out.
+  serves, so the legacy `tasks` capability is left out, and `io.modelcontextprotocol/tasks` appears
+  under `extensions` only when [`kt-mcpx-tasks`](#tasks) is installed.
 - Every result gets `resultType`, server info in `_meta`, and `ttlMs`/`cacheScope` on the cacheable
   methods (default: 60 s, private). `Tool.execution` is removed from `tools/list`.
 - A resource that does not exist is -32602 with the URI in `data` (the SDK's -32002 is retired).
@@ -117,6 +119,42 @@ val bridge = ModernBridge(server) {
     requestStateSecret(secretFromYourConfig) // at least 32 bytes; only needed with several instances
 }
 ```
+
+### Tasks
+
+`kt-mcpx-tasks` serves the 2026-07-28 Tasks extension (`io.modelcontextprotocol/tasks`). A tool takes
+part when you register it with the SDK's own `ToolExecution`:
+
+```kotlin
+server.addTool(
+    Tool(name = "build", inputSchema = ToolSchema(), execution = ToolExecution(taskSupport = TaskSupport.Optional)),
+) { request -> runBuild(request) }
+
+val bridge = ModernBridge(server) {
+    installTasks { ttl = 2.hours }
+}
+```
+
+- For a client that declares the extension on the request, a task-supporting `tools/call` runs for up
+  to `creationWindow` (default 250 ms). If it ends sooner, an `Optional` tool answers as usual, and a
+  `Required` one answers with a task that has already ended. Otherwise the client gets
+  `resultType: "task"`, and the handler runs on.
+- A question the handler asks within the creation window goes out through MRTR, as without tasks. A
+  question asked later makes the task `input_required`, and the handler waits until the client answers
+  with `tasks/update`. The SDK gives up on a question after its request timeout (60 s by default), so
+  pass `RequestOptions(timeout = …)` to questions a person may take longer to answer.
+- `tasks/get` reports the status and inlines the open questions, the result (a tool error is still
+  `completed`, with `isError`) or the JSON-RPC error (`failed`). `tasks/cancel` cancels the handler.
+- A client that doesn't declare the extension gets an `Optional` tool's plain result, and -32021 for a
+  `Required` one. Legacy clients are not affected: the SDK serves them as before, and a legacy `task`
+  hint on a modern `tools/call` is ignored.
+- Tasks live in memory for `ttl` (default 1 h) after they are created; a task still running then is
+  cancelled. At most `maxTasks` (default 1000) exist at once. Behind a load balancer, task requests must
+  reach the instance that created the task. The task id is the only credential, so it is 128 random
+  bits.
+- A task's SDK session stays open, and in `server.sessions`, until the task ends. `bridge.close()`
+  cancels the tasks still running, and `serveDualEraStdio` closes the bridge when stdin ends.
+- `notifications/tasks` is not sent: clients poll `tasks/get` at the `pollIntervalMs` the task gives.
 
 ## Adopting kt-mcpx
 
@@ -179,9 +217,11 @@ withModernStdioClient(server) { client ->
 }
 ```
 
-On stdio the header and status checks are skipped. `ModernStdioTestTransport` reaches a real server
-process through its stdin and stdout. `CapturedTraffic` holds scrubbed requests from real clients to
-replay against your server.
+On stdio the header and status checks are skipped. When `server/discover` advertises the Tasks
+extension, the contract also checks its negotiation. `getTask`, `updateTask`, `cancelTask` and
+`awaitTask` drive a task from a test. `ModernStdioTestTransport` reaches a real server process through
+its stdin and stdout. `CapturedTraffic` holds scrubbed requests from real clients to replay against
+your server.
 
 ## Compatibility
 
@@ -198,8 +238,9 @@ The artifacts are JVM 17 bytecode and need Kotlin 2.2 or newer.
 
 CI runs the official MCP conformance suite against `fixture-server`, which serves both eras on one
 endpoint. It runs 2026-07-28 against the bridge and 2025-11-25 against the SDK route. Every required
-2026-07-28 scenario passes. The unscored ones that fail (the Tasks extension, and a pending scenario
-the SDK's tool schema cannot express) are listed in `.github/conformance/` with their reasons.
+2026-07-28 scenario passes, and so do the unscored Tasks extension scenarios. The one unscored scenario
+that fails (a pending one the SDK's tool schema cannot express) is listed in `.github/conformance/`
+with the reason.
 
 ## License
 

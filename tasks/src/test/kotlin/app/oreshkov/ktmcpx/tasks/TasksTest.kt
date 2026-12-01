@@ -1,0 +1,417 @@
+package app.oreshkov.ktmcpx.tasks
+
+import app.oreshkov.ktmcpx.ModernBridge
+import app.oreshkov.ktmcpx.ModernErrorCodes
+import app.oreshkov.ktmcpx.ModernHeaders
+import app.oreshkov.ktmcpx.ModernMetaKeys
+import app.oreshkov.ktmcpx.ModernProtocol
+import app.oreshkov.ktmcpx.ModernReply
+import app.oreshkov.ktmcpx.tasks.internal.TaskExtension
+import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
+import io.modelcontextprotocol.kotlin.sdk.server.Server
+import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestFormParams
+import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestParams
+import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.RequestMeta
+import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
+import io.modelcontextprotocol.kotlin.sdk.types.StringSchema
+import io.modelcontextprotocol.kotlin.sdk.types.TaskSupport
+import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import io.modelcontextprotocol.kotlin.sdk.types.ToolExecution
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+class TasksTest {
+    private fun bridge(configure: TasksConfig.() -> Unit = {}) = ModernBridge(server()) {
+        installTasks {
+            creationWindow = 100.milliseconds
+            configure()
+        }
+    }
+
+    @Test
+    fun `discover advertises the extension`() = runBlocking {
+        val capabilities = bridge().call("server/discover").result["capabilities"]!!.jsonObject
+        assertEquals(JsonObject(emptyMap()), capabilities["extensions"]!!.jsonObject[ModernTasks.EXTENSION_ID])
+        assertFalse("tasks" in capabilities, capabilities.toString())
+    }
+
+    @Test
+    fun `a slow Optional tool becomes a task, and tasks-get inlines its result`() = runBlocking {
+        val bridge = bridge()
+        val created = bridge.tool("slow", seconds = 0.5).result
+
+        assertEquals("task", created.string("resultType"))
+        assertEquals("working", created.string("status"))
+        for (field in listOf("taskId", "createdAt", "lastUpdatedAt")) assertNotNull(created.string(field), field)
+        assertEquals(1.hours.inWholeMilliseconds, created["ttlMs"]!!.jsonPrimitive.long)
+        assertEquals(1.seconds.inWholeMilliseconds, created["pollIntervalMs"]!!.jsonPrimitive.long)
+        for (absent in listOf("task", "requestState", "ttl", "pollInterval", "content")) assertFalse(absent in created, absent)
+
+        val taskId = created.string("taskId")!!
+        // Readable at once, before it ends.
+        assertEquals("complete", bridge.call("tasks/get", task(taskId)).result.string("resultType"))
+        val done = bridge.awaitStatus(taskId, "completed")
+        val result = done["result"]!!.jsonObject
+        assertEquals("slept 0.5", result.text)
+        assertFalse("resultType" in result, result.toString())
+        assertFalse("error" in done)
+    }
+
+    @Test
+    fun `a fast Optional tool answers without a task`() = runBlocking {
+        val result = bridge().tool("slow", seconds = 0.0).result
+        assertEquals("complete", result.string("resultType"))
+        assertEquals("slept 0.0", result.text)
+        assertFalse("taskId" in result)
+    }
+
+    @Test
+    fun `without the extension, Optional tools answer as usual and Required ones get -32021`() = runBlocking {
+        val bridge = bridge()
+        val plain = bridge.tool("slow", seconds = 0.2, capabilities = JsonObject(emptyMap())).result
+        assertEquals("complete", plain.string("resultType"))
+        assertEquals("slept 0.2", plain.text)
+
+        val refused = bridge.tool("required_fast", capabilities = JsonObject(emptyMap()))
+        assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, refused.code)
+        assertEquals(400, refused.httpStatus)
+        val required = refused.error["data"]!!.jsonObject["requiredCapabilities"]!!.jsonObject
+        assertEquals(JsonObject(emptyMap()), required["extensions"]!!.jsonObject[ModernTasks.EXTENSION_ID])
+
+        val get = bridge.call("tasks/get", task("anything"), capabilities = JsonObject(emptyMap()))
+        assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, get.code)
+    }
+
+    @Test
+    fun `a Required tool that ends in time is a task that already ended`() = runBlocking {
+        val bridge = bridge()
+        val created = bridge.tool("required_fast").result
+        assertEquals("task", created.string("resultType"))
+        assertEquals("completed", created.string("status"))
+        assertEquals("fast", bridge.call("tasks/get", task(created.string("taskId")!!)).result["result"]!!.jsonObject.text)
+    }
+
+    @Test
+    fun `a tool error completes with isError, and a crash fails with a JSON-RPC error`() = runBlocking {
+        val bridge = bridge()
+        val toolError = bridge.awaitStatus(bridge.tool("failing").result.string("taskId")!!, "completed", "failed")
+        assertEquals("completed", toolError.string("status"))
+        assertEquals("true", toolError["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+
+        val crash = bridge.awaitStatus(bridge.tool("crashing").result.string("taskId")!!, "completed", "failed")
+        assertEquals("failed", crash.string("status"))
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, crash["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+        assertFalse("result" in crash)
+    }
+
+    @Test
+    fun `tasks-cancel cancels a running task and acks a finished one`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("slow", seconds = 60.0).result.string("taskId")!!
+
+        val ack = bridge.call("tasks/cancel", task(taskId)).result
+        assertEquals(buildJsonObject { put("resultType", "complete") }, ack)
+        assertEquals("cancelled", bridge.call("tasks/get", task(taskId)).result.string("status"))
+        assertEquals("complete", bridge.call("tasks/cancel", task(taskId)).result.string("resultType"))
+
+        for (method in listOf("tasks/get", "tasks/cancel", "tasks/update")) {
+            assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call(method, task("no-such-task")).code, method)
+        }
+    }
+
+    @Test
+    fun `a question during a task waits for tasks-update`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("confirm").result.string("taskId")!!
+        val waiting = bridge.awaitStatus(taskId, "input_required")
+        val (key, inputRequest) = waiting["inputRequests"]!!.jsonObject.entries.single()
+        assertEquals("elicitation/create", inputRequest.jsonObject.string("method"))
+
+        // Keys nobody asked for are ignored.
+        bridge.call("tasks/update", update(taskId, "unknown-key" to accept("ignored")))
+        assertEquals("input_required", bridge.call("tasks/get", task(taskId)).result.string("status"))
+
+        assertEquals("complete", bridge.call("tasks/update", update(taskId, key to accept("yes"))).result.string("resultType"))
+        assertEquals("confirmed: yes", bridge.awaitStatus(taskId, "completed")["result"]!!.jsonObject.text)
+    }
+
+    @Test
+    fun `tasks-update may answer one question at a time`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("two_questions").result.string("taskId")!!
+        val keys = bridge.awaitStatus(taskId, "input_required") { it["inputRequests"]!!.jsonObject.size == 2 }["inputRequests"]!!.jsonObject.keys.toList()
+
+        bridge.call("tasks/update", update(taskId, keys[0] to accept("one")))
+        val partial = bridge.call("tasks/get", task(taskId)).result
+        assertEquals("input_required", partial.string("status"))
+        assertEquals(setOf(keys[1]), partial["inputRequests"]!!.jsonObject.keys)
+
+        bridge.call("tasks/update", update(taskId, keys[1] to accept("two")))
+        assertEquals("answers: 2", bridge.awaitStatus(taskId, "completed")["result"]!!.jsonObject.text)
+    }
+
+    @Test
+    fun `a question within the creation window goes out through MRTR, then the retry becomes a task`() = runBlocking {
+        val bridge = bridge()
+        val round1 = bridge.tool("ask_then_work").result
+        assertEquals("input_required", round1.string("resultType"))
+        assertFalse("taskId" in round1)
+        val key = round1["inputRequests"]!!.jsonObject.keys.single()
+        assertEquals("user_name", key)
+
+        val round2 = bridge.tool(
+            "ask_then_work",
+            extra = buildJsonObject {
+                put("inputResponses", buildJsonObject { put(key, accept("Ada")) })
+                put("requestState", round1["requestState"]!!)
+            },
+        ).result
+        assertEquals("task", round2.string("resultType"))
+        assertFalse("requestState" in round2)
+        assertEquals("Hello, Ada", bridge.awaitStatus(round2.string("taskId")!!, "completed")["result"]!!.jsonObject.text)
+    }
+
+    @Test
+    fun `tasks-list and tasks-result are not served`() = runBlocking {
+        val bridge = bridge()
+        assertEquals(ModernErrorCodes.METHOD_NOT_FOUND, bridge.call("tasks/list").code)
+        assertEquals(ModernErrorCodes.METHOD_NOT_FOUND, bridge.call("tasks/result", task("x")).code)
+    }
+
+    @Test
+    fun `Mcp-Name must carry the task id`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("required_fast").result.string("taskId")!!
+        val text = body("tasks/get", task(taskId))
+        val wrong = bridge.handle(text, ModernHeaders("tasks/get", "other", ModernProtocol.VERSION)).response
+        assertEquals(ModernErrorCodes.HEADER_MISMATCH, wrong.code)
+        val missing = bridge.handle(text, ModernHeaders("tasks/get", null, ModernProtocol.VERSION)).response
+        assertEquals(ModernErrorCodes.HEADER_MISMATCH, missing.code)
+    }
+
+    @Test
+    fun `a legacy task hint never makes a task of a tool without task support`() = runBlocking {
+        val result = bridge().tool("plain", extra = buildJsonObject { put("task", buildJsonObject { put("ttl", 1000) }) }).result
+        assertEquals("complete", result.string("resultType"))
+        assertEquals("plain", result.text)
+    }
+
+    @Test
+    fun `a task is readable for its whole TTL, then expires`() = runBlocking {
+        val now = AtomicReference(Instant.parse("2026-12-01T10:00:00Z"))
+        val config = TasksConfig().apply {
+            ttl = 10.minutes
+            creationWindow = 100.milliseconds
+        }
+        val bridge = ModernBridge(server()) { install(TaskExtension(config) { now.get() }) }
+        val created = bridge.tool("required_fast").result
+        assertEquals("2026-12-01T10:00:00Z", created.string("createdAt"))
+        val taskId = created.string("taskId")!!
+
+        now.set(Instant.parse("2026-12-01T10:09:59.999Z"))
+        assertEquals("completed", bridge.call("tasks/get", task(taskId)).result.string("status"))
+        now.set(Instant.parse("2026-12-01T10:10:00Z"))
+        assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(taskId)).code)
+    }
+
+    @Test
+    fun `past the task limit, Optional tools answer as usual and Required ones get -32603`() = runBlocking {
+        val bridge = bridge { maxTasks = 1 }
+        assertEquals("task", bridge.tool("required_fast").result.string("resultType"))
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, bridge.tool("required_fast").code)
+        assertEquals("slept 0.2", bridge.tool("slow", seconds = 0.2).result.text)
+    }
+
+    @Test
+    fun `closing the bridge cancels running tasks`() = runBlocking {
+        val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val server = server().apply {
+            taskTool("watched", TaskSupport.Optional) {
+                try {
+                    delay(60.seconds)
+                } finally {
+                    cancelled.complete(Unit)
+                }
+                text("never")
+            }
+        }
+        val bridge = ModernBridge(server) { installTasks { creationWindow = 100.milliseconds } }
+        assertEquals("task", bridge.tool("watched").result.string("resultType"))
+        bridge.close()
+        withTimeout(5.seconds) { cancelled.await() }
+    }
+}
+
+// --- the server under test ---------------------------------------------------------------------
+
+private fun server(): Server = Server(
+    serverInfo = Implementation(name = "tasks-test", version = "1"),
+    options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
+).apply {
+    addTool(Tool(name = "plain", inputSchema = ToolSchema())) { text("plain") }
+    taskTool("slow", TaskSupport.Optional) { request ->
+        val seconds = request.arguments?.get("seconds")?.jsonPrimitive?.content?.toDouble() ?: 0.0
+        delay((seconds * 1000).toLong())
+        text("slept $seconds")
+    }
+    taskTool("required_fast", TaskSupport.Required) { text("fast") }
+    taskTool("failing", TaskSupport.Required) {
+        delay(300)
+        CallToolResult(content = listOf(TextContent("it broke")), isError = true)
+    }
+    taskTool("crashing", TaskSupport.Required) {
+        delay(300)
+        throw Error("panic")
+    }
+    taskTool("confirm", TaskSupport.Optional) {
+        delay(300)
+        text("confirmed: ${elicit("Sure?")}")
+    }
+    taskTool("two_questions", TaskSupport.Optional) {
+        delay(300)
+        val answers = coroutineScope { listOf(async { elicit("First?") }, async { elicit("Second?") }).awaitAll() }
+        text("answers: ${answers.size}")
+    }
+    taskTool("ask_then_work", TaskSupport.Required) {
+        val name = elicit("Your name?", key = "user_name")
+        delay(300)
+        text("Hello, $name")
+    }
+}
+
+private fun Server.taskTool(name: String, support: TaskSupport, handler: suspend ClientConnection.(CallToolRequest) -> CallToolResult) =
+    addTool(Tool(name = name, inputSchema = ToolSchema(), execution = ToolExecution(taskSupport = support)), handler)
+
+private fun text(value: String) = CallToolResult(content = listOf(TextContent(value)))
+
+/** Asks one form question and returns the `answer` field. */
+private suspend fun ClientConnection.elicit(message: String, key: String? = null): String? {
+    val result = createElicitation(
+        ElicitRequest(
+            ElicitRequestFormParams(
+                message = message,
+                requestedSchema = ElicitRequestParams.RequestedSchema(properties = mapOf("answer" to StringSchema())),
+                meta = key?.let { RequestMeta(buildJsonObject { put("app.oreshkov.ktmcpx/inputKey", it) }) },
+            ),
+        ),
+    )
+    return (result.content?.get("answer") as? JsonPrimitive)?.content
+}
+
+// --- requests and replies -----------------------------------------------------------------------
+
+private val DECLARING: JsonObject = buildJsonObject {
+    put("extensions", buildJsonObject { put(ModernTasks.EXTENSION_ID, JsonObject(emptyMap())) })
+    put("elicitation", buildJsonObject { put("form", JsonObject(emptyMap())) })
+}
+
+private fun body(method: String, params: JsonObject = JsonObject(emptyMap()), capabilities: JsonObject = DECLARING): String =
+    buildJsonObject {
+        put("jsonrpc", "2.0")
+        put("id", 1)
+        put("method", method)
+        put("params", JsonObject(params + ("_meta" to buildJsonObject {
+            put(ModernMetaKeys.PROTOCOL_VERSION, ModernProtocol.VERSION)
+            put(ModernMetaKeys.CLIENT_CAPABILITIES, capabilities)
+        })))
+    }.toString()
+
+/** The headers a correct HTTP client sends for [text]. */
+private fun headersFor(text: String): ModernHeaders {
+    val json = Json.parseToJsonElement(text).jsonObject
+    val method = json["method"]!!.jsonPrimitive.content
+    val params = json["params"]!!.jsonObject
+    val name = when (method) {
+        "tools/call" -> params.string("name")
+        "tasks/get", "tasks/update", "tasks/cancel" -> params.string("taskId")
+        else -> null
+    }
+    return ModernHeaders(method, name, ModernProtocol.VERSION)
+}
+
+private suspend fun ModernBridge.call(method: String, params: JsonObject = JsonObject(emptyMap()), capabilities: JsonObject = DECLARING) =
+    body(method, params, capabilities).let { handle(it, headersFor(it)).response }
+
+private suspend fun ModernBridge.tool(
+    name: String,
+    seconds: Double? = null,
+    capabilities: JsonObject = DECLARING,
+    extra: JsonObject = JsonObject(emptyMap()),
+) = call(
+    "tools/call",
+    JsonObject(
+        buildJsonObject {
+            put("name", name)
+            put("arguments", buildJsonObject { if (seconds != null) put("seconds", seconds) })
+        } + extra,
+    ),
+    capabilities,
+)
+
+/** Polls `tasks/get` until the task reaches one of [statuses] and passes [check]. */
+private suspend fun ModernBridge.awaitStatus(
+    taskId: String,
+    vararg statuses: String,
+    timeout: Duration = 5.seconds,
+    check: (JsonObject) -> Boolean = { true },
+): JsonObject = withTimeout(timeout) {
+    var result = call("tasks/get", task(taskId)).result
+    while (result.string("status") !in statuses || !check(result)) {
+        delay(20)
+        result = call("tasks/get", task(taskId)).result
+    }
+    result
+}
+
+private fun task(taskId: String) = buildJsonObject { put("taskId", taskId) }
+
+private fun update(taskId: String, vararg answers: Pair<String, JsonObject>) = buildJsonObject {
+    put("taskId", taskId)
+    put("inputResponses", JsonObject(answers.toMap()))
+}
+
+private fun accept(answer: String) = buildJsonObject {
+    put("action", "accept")
+    put("content", buildJsonObject { put("answer", answer) })
+}
+
+private val ModernReply.response: ModernReply.Response get() = this as ModernReply.Response
+private val ModernReply.Response.result: JsonObject get() = message["result"]!!.jsonObject
+private val ModernReply.Response.error: JsonObject get() = message["error"]!!.jsonObject
+private val ModernReply.Response.code: Int get() = error["code"]!!.jsonPrimitive.int
+private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+private val JsonObject.text: String? get() = (this["content"]?.jsonArray?.firstOrNull() as? JsonObject)?.string("text")

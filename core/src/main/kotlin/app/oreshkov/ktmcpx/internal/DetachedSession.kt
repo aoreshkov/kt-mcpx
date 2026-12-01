@@ -1,0 +1,263 @@
+package app.oreshkov.ktmcpx.internal
+
+import app.oreshkov.ktmcpx.ModernErrorCodes
+import app.oreshkov.ktmcpx.extension.DetachedCall
+import app.oreshkov.ktmcpx.extension.DetachedState
+import io.modelcontextprotocol.kotlin.sdk.server.Server
+import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCMessage
+import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCNotification
+import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
+import io.modelcontextprotocol.kotlin.sdk.types.Method
+import io.modelcontextprotocol.kotlin.sdk.types.RequestId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
+import kotlin.time.Duration
+
+/** How [DetachedSession.start] came back. */
+internal sealed interface DetachedOutcome {
+    /** The call settled within the window; nothing keeps running. */
+    class Settled(val outcome: SyntheticOutcome, val initializeResult: JsonObject) : DetachedOutcome
+
+    class Running(val call: DetachedCall) : DetachedOutcome
+}
+
+/**
+ * A `tools/call` in an SDK session that may outlive the request that brought it.
+ *
+ * Until the creation window passes, it behaves like a [SyntheticSession]: notifications go to the
+ * request's stream, and a question becomes an MRTR input request (the call settles, and the session
+ * closes). After that the session runs on in [scope], which the bridge owns: notifications are dropped,
+ * and a question is held, unanswered, until [DetachedCall.answer] answers it.
+ */
+internal class DetachedSession(
+    private val server: Server,
+    private val scope: CoroutineScope,
+    private val clientCapabilities: JsonObject,
+    private val clientInfo: JsonObject?,
+    /** How long to wait for further questions after one, before settling `input_required`. */
+    private val inputWindow: Duration,
+    /** The bridge's decision on a server-to-client request, as for any modern request. */
+    private val decide: (JsonObject) -> ServerRequestDecision,
+    /** The request's stream; used only until the call detaches. */
+    private val relay: suspend (JsonObject) -> Unit,
+    /** The final state of a call that detached, from how it ended. */
+    private val ended: (SyntheticOutcome) -> DetachedState.Ended,
+) : DetachedCall {
+    private val forwardedId = RequestId("kt-mcpx-request-${UUID.randomUUID()}")
+    private val transport = InMemoryServerTransport(
+        ownRequestId = forwardedId,
+        onNotification = ::onNotification,
+        onServerRequest = ::onServerRequest,
+    )
+    private val abort = CompletableDeferred<JsonObject>()
+    private val outcome = CompletableDeferred<SyntheticOutcome>()
+    private val initialized = CompletableDeferred<JsonObject>()
+    private val askedSignal = Channel<Unit>(Channel.CONFLATED)
+    private val listChanged = Channel<Unit>(Channel.CONFLATED)
+    private val mutableState = MutableStateFlow<DetachedState>(DetachedState.Running(emptyMap()))
+    private lateinit var job: Job
+
+    // Guarded by lock.
+    private val lock = Any()
+    private var detached = false
+    private var ending: SyntheticOutcome? = null
+    private val asked = LinkedHashMap<String, JsonObject>()
+    private val held = LinkedHashMap<String, Held>()
+
+    private class Held(val requestId: RequestId, val inputRequest: JsonObject)
+
+    override val state: StateFlow<DetachedState> = mutableState.asStateFlow()
+
+    /** Forwards [request] and waits up to [window] for it to settle; see [DetachedOutcome]. */
+    suspend fun start(request: JsonObject, window: Duration): DetachedOutcome {
+        job = scope.launch { run(request) }
+        // Also covers a job that never ran because the bridge's scope was already cancelled.
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                val stopped = IllegalStateException("The call stopped before it ended", cause)
+                initialized.completeExceptionally(stopped)
+                outcome.completeExceptionally(stopped)
+                finish(DetachedState.Cancelled)
+            }
+        }
+        try {
+            return coroutineScope { settleOrDetach(window) }
+        } catch (e: Throwable) {
+            // The request ended (the client went away, a timeout) before the call detached.
+            job.cancel()
+            throw e
+        }
+    }
+
+    private suspend fun CoroutineScope.settleOrDetach(window: Duration): DetachedOutcome {
+        // Settles once a question has arrived and no other one followed within the input window.
+        val questionsSettled = async {
+            askedSignal.receive()
+            do {
+                val another = withTimeoutOrNull(inputWindow) { askedSignal.receive() }
+            } while (another != null)
+            SyntheticOutcome.InputRequired(synchronized(lock) { LinkedHashMap(asked) })
+        }
+        suspend fun settled(): SyntheticOutcome = select {
+            outcome.onAwait { it }
+            questionsSettled.onAwait { it }
+        }
+        var settled = withTimeoutOrNull(window) { settled() }
+        if (settled == null) {
+            var endedMeanwhile: SyntheticOutcome? = null
+            val detaching = synchronized(lock) {
+                if (asked.isEmpty()) {
+                    detached = true
+                    endedMeanwhile = ending
+                }
+                detached
+            }
+            if (detaching) {
+                endedMeanwhile?.let { finish(ended(it)) }
+            } else {
+                settled = settled()
+            }
+        }
+        questionsSettled.cancel()
+        if (settled == null) return DetachedOutcome.Running(this@DetachedSession)
+        if (settled is SyntheticOutcome.InputRequired) job.cancel()
+        return DetachedOutcome.Settled(settled, initialized.await())
+    }
+
+    /** Opens the session, forwards the request, and records how it ended; closes the session however it ends. */
+    private suspend fun run(request: JsonObject) {
+        val registries = Registries(server)
+        var capabilities: JsonObject? = null
+        try {
+            val session = server.createSession(transport)
+            try {
+                val initializeResult = transport.initializeSession(clientCapabilities, clientInfo ?: DETACHED_CLIENT_INFO)
+                capabilities = initializeResult.obj("capabilities")
+                initialized.complete(initializeResult)
+                end(forward(request))
+            } finally {
+                withContext(NonCancellable) {
+                    if (registries.changedWithNotice(server, capabilities)) awaitListChanged(listChanged)
+                    session.close()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            initialized.completeExceptionally(e)
+            outcome.completeExceptionally(e)
+            if (isDetached()) {
+                finish(DetachedState.Failed(errorObject(ModernErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message ?: e::class.simpleName}")))
+            }
+        }
+    }
+
+    private suspend fun forward(request: JsonObject): SyntheticOutcome = coroutineScope {
+        val rpcRequest = request.with("id", McpIdJson.encode(forwardedId)).toRpcMessage() as JSONRPCRequest
+        val reply = async { transport.exchange(rpcRequest) }
+        select {
+            reply.onAwait { SyntheticOutcome.Answered(it.toJsonObject()) }
+            abort.onAwait { SyntheticOutcome.Aborted(it) }
+        }.also { reply.cancel() }
+    }
+
+    /** Records how the call ended; a call that already detached moves to its final state. */
+    private fun end(result: SyntheticOutcome) {
+        val isDetached = synchronized(lock) {
+            ending = result
+            detached
+        }
+        outcome.complete(result)
+        if (isDetached) finish(ended(result))
+    }
+
+    private suspend fun onNotification(notification: JSONRPCNotification) {
+        when {
+            notification.method == Method.Defined.NotificationsCancelled.value -> dropHeld(notification)
+            notification.method.endsWith(LIST_CHANGED_SUFFIX) -> listChanged.trySend(Unit)
+        }
+        if (!isDetached()) relay(notification.toJsonObject())
+    }
+
+    private fun onServerRequest(request: JSONRPCRequest): JSONRPCMessage? =
+        when (val decision = decide(request.toJsonObject())) {
+            is ServerRequestDecision.Answer -> rpcResult(McpIdJson.encode(request.id), decision.result).toRpcMessage()
+            is ServerRequestDecision.Refuse -> rpcError(McpIdJson.encode(request.id), decision.code, decision.message).toRpcMessage()
+            is ServerRequestDecision.Abort -> {
+                abort.complete(decision.error)
+                null
+            }
+            is ServerRequestDecision.Ask -> {
+                synchronized(lock) {
+                    if (detached) {
+                        held[decision.key] = Held(request.id, decision.inputRequest)
+                        publishHeld()
+                    } else {
+                        asked[decision.key] = decision.inputRequest
+                        askedSignal.trySend(Unit)
+                    }
+                }
+                null
+            }
+        }
+
+    override suspend fun answer(key: String, result: JsonObject): Boolean {
+        val question = synchronized(lock) {
+            held.remove(key)?.also { publishHeld() }
+        } ?: return false
+        transport.deliver(rpcResult(McpIdJson.encode(question.requestId), result).toRpcMessage())
+        return true
+    }
+
+    override fun cancel() {
+        finish(DetachedState.Cancelled)
+        job.cancel()
+    }
+
+    /** The SDK gave up on a question (its own request timeout), so it no longer waits for an answer. */
+    private fun dropHeld(notification: JSONRPCNotification) {
+        val requestId = notification.toJsonObject().obj("params")?.get("requestId") ?: return
+        synchronized(lock) {
+            if (held.values.removeIf { McpIdJson.encode(it.requestId) == requestId }) publishHeld()
+        }
+    }
+
+    private fun isDetached(): Boolean = synchronized(lock) { detached }
+
+    /** Called under [lock]. */
+    private fun publishHeld() {
+        if (mutableState.value is DetachedState.Ended) return
+        mutableState.value = DetachedState.Running(held.mapValuesTo(LinkedHashMap()) { it.value.inputRequest })
+    }
+
+    /** Moves to [end] unless the call already ended. */
+    private fun finish(end: DetachedState.Ended) {
+        synchronized(lock) {
+            if (mutableState.value !is DetachedState.Ended) mutableState.value = end
+        }
+    }
+
+    private companion object {
+        val DETACHED_CLIENT_INFO: JsonObject = buildJsonObject {
+            put("name", "kt-mcpx-synthetic")
+            put("version", "0")
+        }
+    }
+}

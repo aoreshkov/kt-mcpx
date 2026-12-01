@@ -7,6 +7,7 @@ import app.oreshkov.ktmcpx.ModernParamHeaders
 import app.oreshkov.ktmcpx.ModernProtocol
 import io.ktor.client.HttpClient
 import io.ktor.http.HttpHeaders
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -18,6 +19,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * A raw MCP 2026-07-28 client for tests: it sends exactly what it is told, including broken requests,
@@ -122,6 +125,39 @@ public class ModernTestClient(
     }
 
     /**
+     * `tasks/get` (Tasks extension): the task, with its `inputRequests`, `result` or `error` inlined.
+     * The client must declare [TASKS_EXTENSION_ID] in [clientCapabilities].
+     */
+    public suspend fun getTask(taskId: String): JsonObject = request("tasks/get", buildJsonObject { put("taskId", taskId) })
+
+    /** `tasks/update` (Tasks extension): answers the task's input requests by key. */
+    public suspend fun updateTask(taskId: String, inputResponses: Map<String, JsonObject>): JsonObject =
+        request("tasks/update", buildJsonObject {
+            put("taskId", taskId)
+            put("inputResponses", JsonObject(inputResponses))
+        })
+
+    /** `tasks/cancel` (Tasks extension). */
+    public suspend fun cancelTask(taskId: String): JsonObject = request("tasks/cancel", buildJsonObject { put("taskId", taskId) })
+
+    /**
+     * Polls [getTask] every [pollInterval] until [until] holds, by default until the task is no longer
+     * `working` (it needs input, or it ended), and returns that `tasks/get` result.
+     */
+    public suspend fun awaitTask(
+        taskId: String,
+        pollInterval: Duration = 100.milliseconds,
+        until: (JsonObject) -> Boolean = { it.stringValue("status") != "working" },
+    ): JsonObject {
+        var task = getTask(taskId)
+        while (!until(task)) {
+            delay(pollInterval)
+            task = getTask(taskId)
+        }
+        return task
+    }
+
+    /**
      * The `Mcp-Param-*` headers a 2026-07-28 client sends for a `tools/call` of [name] with [arguments].
      * Lists the tools first (every page) when [name]'s input schema is not known yet; empty when the tool
      * is not listed or its annotations are invalid.
@@ -156,14 +192,18 @@ public class ModernTestClient(
             put("version", "0")
         }
 
+        /** The Tasks extension identifier, for [clientCapabilities] `extensions`. */
+        public const val TASKS_EXTENSION_ID: String = "io.modelcontextprotocol/tasks"
+
         /**
-         * `Mcp-Name` for [method]: `params.name` or `params.uri`, Base64-wrapped when it is not plain
-         * printable ASCII or looks like the sentinel itself.
+         * `Mcp-Name` for [method]: `params.name`, `params.uri` or (Tasks extension) `params.taskId`,
+         * Base64-wrapped when it is not plain printable ASCII or looks like the sentinel itself.
          */
         public fun nameHeaderValue(method: String, params: JsonObject): String? {
             val field = when (method) {
                 "tools/call", "prompts/get" -> "name"
                 "resources/read" -> "uri"
+                "tasks/get", "tasks/update", "tasks/cancel" -> "taskId"
                 else -> return null
             }
             return params.stringValue(field)?.let(ModernParamHeaders::encode)

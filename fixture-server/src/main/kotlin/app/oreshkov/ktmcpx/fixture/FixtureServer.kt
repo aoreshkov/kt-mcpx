@@ -4,6 +4,7 @@ import app.oreshkov.ktmcpx.ModernBridge
 import app.oreshkov.ktmcpx.ModernInputRequests
 import app.oreshkov.ktmcpx.ktor.dualEra
 import app.oreshkov.ktmcpx.stdio.serveDualEraStdio
+import app.oreshkov.ktmcpx.tasks.installTasks
 import io.github.oshai.kotlinlogging.KotlinLoggingConfiguration
 import io.ktor.server.application.Application
 import io.ktor.server.cio.CIO
@@ -48,8 +49,11 @@ import io.modelcontextprotocol.kotlin.sdk.types.Role
 import io.modelcontextprotocol.kotlin.sdk.types.SamplingMessage
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import io.modelcontextprotocol.kotlin.sdk.types.StringSchema
+import io.modelcontextprotocol.kotlin.sdk.types.TaskSupport
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextResourceContents
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import io.modelcontextprotocol.kotlin.sdk.types.ToolExecution
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -98,6 +102,7 @@ fun fixtureServer(): Server {
         instructions = "Conformance fixture server for kt-mcpx.",
     )
     server.registerTools()
+    server.registerTaskTools()
     server.registerResources()
     server.registerPrompts()
     server.registerCompletions()
@@ -287,6 +292,62 @@ private fun Server.registerInputRequiredTools() {
 }
 
 /**
+ * The suite's Tasks-extension tools (SEP-2663). Task support is declared with the SDK's own
+ * `ToolExecution`; `kt-mcpx-tasks` does the rest. A tool that should become a task before it asks
+ * anything waits past the bridge's creation window first, since a question inside the window goes out
+ * through MRTR instead (which is what `test_tool_with_task` relies on).
+ */
+private fun Server.registerTaskTools() {
+    val server = this
+    server.tool("greet", "Greets someone, synchronously.", stringArgument("name", "Who to greet")) { request ->
+        CallToolResult(content = listOf(TextContent("Hello, ${request.arguments?.get("name")?.jsonPrimitive?.content}!")))
+    }
+    server.taskTool("slow_compute", "Sleeps for `seconds`, then answers.", TaskSupport.Optional) { request ->
+        val seconds = request.arguments?.get("seconds")?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+        delay((seconds * MILLIS_PER_SECOND).toLong())
+        CallToolResult(content = listOf(TextContent("Computed ${request.arguments?.get("label")?.jsonPrimitive?.content} after ${seconds}s")))
+    }
+    server.taskTool("failing_job", "Reports a tool error after about a second.", TaskSupport.Required) {
+        delay(1_000.milliseconds)
+        CallToolResult(content = listOf(TextContent("The job failed")), isError = true)
+    }
+    server.taskTool("protocol_error_job", "Crashes, which the SDK turns into a JSON-RPC error.", TaskSupport.Required) {
+        // Not an Exception, so the SDK's tool wrapper doesn't flatten it into an isError result.
+        throw Error("protocol_error_job crashed")
+    }
+    server.taskTool("confirm_delete", "Asks before deleting `filename`.", TaskSupport.Optional) { request ->
+        delay(PAST_CREATION_WINDOW)
+        val answer = elicit("Delete ${request.arguments?.get("filename")?.jsonPrimitive?.content}?", "confirm_delete", "confirm" to BooleanSchema())
+        CallToolResult(content = listOf(TextContent("delete: ${answer.action}, confirm=${answer.content?.get("confirm")}")))
+    }
+    server.taskTool("multi_input", "Asks two questions at once.", TaskSupport.Optional) {
+        delay(PAST_CREATION_WINDOW)
+        coroutineScope {
+            val first = async { elicit("First: what is your name?", "first", "name" to StringSchema()) }
+            val second = async { elicit("Second: please confirm", "second", "confirm" to BooleanSchema()) }
+            CallToolResult(content = listOf(TextContent("first=${first.await().content}, second=${second.await().content}")))
+        }
+    }
+    server.taskTool("test_tool_with_task", "Asks for a name through MRTR, then works on as a task.", TaskSupport.Required) {
+        val answer = elicit("What is your name?", "user_name", "name" to StringSchema())
+        delay(1_000.milliseconds)
+        CallToolResult(content = listOf(TextContent("Hello, ${answer.content?.get("name")?.jsonPrimitive?.content}, from a task")))
+    }
+}
+
+private const val MILLIS_PER_SECOND = 1_000
+
+/** Longer than the fixture bridge's task creation window (the 250 ms default). */
+private val PAST_CREATION_WINDOW = 500.milliseconds
+
+private fun Server.taskTool(
+    name: String,
+    description: String,
+    support: TaskSupport,
+    handler: suspend ClientConnection.(io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest) -> CallToolResult,
+) = addTool(Tool(name = name, description = description, inputSchema = ToolSchema(), execution = ToolExecution(taskSupport = support)), handler)
+
+/**
  * Gives a legacy client time to open its GET stream before the tool asks it something or reports to it.
  *
  * SDK 0.16.0's `mcpStreamableHttp` answers in JSON mode, so a request the server sends while handling a
@@ -417,9 +478,12 @@ private fun Server.registerCompletions() {
     }
 }
 
+/** The fixture's bridge: defaults, plus the Tasks extension. */
+fun fixtureBridge(server: Server): ModernBridge = ModernBridge(server) { installTasks() }
+
 /** The legacy SDK route and the modern bridge on one endpoint, as an adopter wires them. */
 fun Application.fixtureModule(server: Server = fixtureServer(), path: String = "/mcp") {
-    val bridge = ModernBridge(server)
+    val bridge = fixtureBridge(server)
     mcpStreamableHttp(path = path) { server }
     dualEra(path) { bridge }
 }
@@ -436,7 +500,7 @@ fun main(args: Array<String>) {
         KotlinLoggingConfiguration.logStartupMessage = false
         val input = args.getOrNull(1)?.let { TeeInputStream(System.`in`, FileOutputStream(it, true)) } ?: System.`in`
         val server = fixtureServer()
-        runBlocking { serveDualEraStdio(server, ModernBridge(server), input.asSource().buffered()) }
+        runBlocking { serveDualEraStdio(server, fixtureBridge(server), input.asSource().buffered()) }
         return
     }
     val port = args.firstOrNull()?.toInt() ?: 3000

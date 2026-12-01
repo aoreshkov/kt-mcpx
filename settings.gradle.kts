@@ -23,7 +23,7 @@ dependencyResolutionManagement {
 }
 
 // Published modules. Project names are the artifact ids; the directories stay short.
-for (module in listOf("core", "ktor", "stdio", "testing")) {
+for (module in listOf("core", "ktor", "stdio", "tasks", "testing")) {
     include(":kt-mcpx-$module")
     project(":kt-mcpx-$module").projectDir = file(module)
 }

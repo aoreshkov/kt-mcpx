@@ -24,10 +24,14 @@ private const val LEGACY_URL_ELICITATION_REQUIRED = -32_042
  *
  * The capabilities say only what the bridge serves: the legacy `tasks` key is gone from the
  * 2026-07-28 schema. `listChanged` and `subscribe` stay as the server declares them, because
- * `subscriptions/listen` delivers those notifications.
+ * `subscriptions/listen` delivers those notifications. Installed [extensions] (id to settings) join
+ * `capabilities.extensions`.
  */
-internal fun discoverResult(initializeResult: JsonObject, cache: CachePolicy): JsonObject {
-    val capabilities = (initializeResult.obj("capabilities") ?: EMPTY_OBJECT).without("tasks")
+internal fun discoverResult(initializeResult: JsonObject, cache: CachePolicy, extensions: JsonObject = EMPTY_OBJECT): JsonObject {
+    var capabilities = (initializeResult.obj("capabilities") ?: EMPTY_OBJECT).without("tasks")
+    if (extensions.isNotEmpty()) {
+        capabilities = capabilities.with("extensions", JsonObject((capabilities.obj("extensions") ?: EMPTY_OBJECT) + extensions))
+    }
     return buildJsonObject {
         put("resultType", "complete")
         put("supportedVersions", buildJsonArray { ModernProtocol.SUPPORTED_VERSIONS.forEach { add(JsonPrimitive(it)) } })

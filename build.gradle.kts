@@ -2,7 +2,7 @@
 // build/staging-repository/. The release workflow zips that directory and uploads it to the Maven
 // Central Portal (RELEASING.md).
 
-val publishedModules = listOf("core", "ktor", "stdio", "testing").map { ":kt-mcpx-$it" }
+val publishedModules = listOf("core", "ktor", "stdio", "tasks", "testing").map { ":kt-mcpx-$it" }
 
 val cleanStaging = tasks.register<Delete>("cleanStaging") {
     description = "Deletes the staging repository, so a bundle never carries files from an earlier run."

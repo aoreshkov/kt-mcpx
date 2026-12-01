@@ -64,7 +64,9 @@ import java.util.concurrent.ConcurrentHashMap
  * otherwise print to stdout.
  *
  * When [input] ends, modern requests still running are cancelled and the SDK session is closed, as the
- * SDK transport does at EOF. A failure to write to [output] ends the function with that exception.
+ * SDK transport does at EOF. [bridge] is closed too, which stops the tasks of an installed Tasks
+ * extension: on stdio the bridge serves this one client. A failure to write to [output] ends the
+ * function with that exception.
  */
 public suspend fun serveDualEraStdio(
     server: Server,
@@ -121,7 +123,10 @@ public suspend fun serveDualEraStdio(
         }
     } finally {
         inFlight.values.forEach { it.cancel() }
-        withContext(NonCancellable) { session.close() }
+        withContext(NonCancellable) {
+            session.close()
+            bridge.close()
+        }
     }
 }
 

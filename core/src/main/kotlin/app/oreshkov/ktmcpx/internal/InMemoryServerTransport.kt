@@ -77,4 +77,9 @@ internal class InMemoryServerTransport(
     suspend fun notify(notification: JSONRPCNotification) {
         _onMessage(notification)
     }
+
+    /** Hands the session the answer to a request it sent earlier and [onServerRequest] left unanswered. */
+    suspend fun deliver(answer: JSONRPCMessage) {
+        _onMessage(answer)
+    }
 }
