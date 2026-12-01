@@ -19,11 +19,14 @@ Built against Kotlin SDK 0.16, like 0.2.
   window through MRTR, and otherwise answers `resultType: "task"` and runs on. `tasks/get` inlines the
   open questions, the result or the error; a question asked during the task waits for `tasks/update`;
   `tasks/cancel` cancels the handler. A `Required` tool gets -32021 from a client without the extension.
-  Tasks live in memory for `ttl` (default 1 hour), at most `maxTasks` (default 1000) at once.
+  Tasks live in memory for `ttl` (default 1 hour), at most `maxTasks` (default 1000) at once. A
+  `subscriptions/listen` stream that names tasks in `notifications.taskIds` gets `notifications/tasks`
+  with each one's state when it opens, then on every change until the task ends.
 - `kt-mcpx-core`: `ModernBridge.Config.install(extension)` and the `app.oreshkov.ktmcpx.extension` SPI
   (`BridgeExtension`, implementing it needs `@OptIn(KtMcpxExtensionApi::class)`), which
-  `kt-mcpx-tasks` is built on: an extension adds methods, is advertised in `server/discover`, and can
-  take over a `tools/call`, running it in a session that outlives the request.
+  `kt-mcpx-tasks` is built on: an extension adds methods, is advertised in `server/discover`, can
+  take over a `tools/call`, running it in a session that outlives the request, and can add fields to
+  the `subscriptions/listen` filter and send notifications on the streams that ask for them.
 - `kt-mcpx-testing`: `ModernTestClient.getTask`, `updateTask`, `cancelTask` and `awaitTask`, `Mcp-Name`
   for task requests, and contract checks of the Tasks negotiation when `server/discover` advertises it.
 - `kt-mcpx-testing`: `CapturedTraffic.CLAUDE_CODE_2_1_333_MODERN`, Claude Code 2.1.333 against the

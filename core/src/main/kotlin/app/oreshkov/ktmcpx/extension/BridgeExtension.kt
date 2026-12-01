@@ -25,7 +25,7 @@ public annotation class KtMcpxExtensionApi
  *
  * The bridge advertises [id] with [settings] in `server/discover` under `capabilities.extensions`, lets
  * [methods] through validation, and calls [handle] for them. Every `tools/call` is offered to [toolCall]
- * first.
+ * first, and every `subscriptions/listen` that asks for one of [listenFilters] goes to [listen].
  */
 @SubclassOptInRequired(KtMcpxExtensionApi::class)
 public interface BridgeExtension {
@@ -50,6 +50,18 @@ public interface BridgeExtension {
      * call as usual. [detach] runs the call in a session that may outlive the request.
      */
     public suspend fun toolCall(request: ExtensionRequest, tool: Tool?, detach: Detach): ExtensionReply? = null
+
+    /** The fields this extension adds to the `subscriptions/listen` filter (`params.notifications`). */
+    public val listenFilters: Set<String> get() = emptySet()
+
+    /**
+     * Called for a `subscriptions/listen` request whose filter names any of [listenFilters], before the
+     * stream is acknowledged. A [ExtensionReply.Result] holds what the stream gets of those fields, added
+     * to the acknowledgement's `notifications` (other keys are dropped); an [ExtensionReply.Error] refuses
+     * the request. Notifications sent on [stream] before this returns follow the acknowledgement.
+     */
+    public suspend fun listen(request: ExtensionRequest, stream: ListenStream): ExtensionReply =
+        ExtensionReply.Result(JsonObject(emptyMap()))
 
     /** Called once by `ModernBridge.close()`. */
     public suspend fun close() {}
@@ -89,6 +101,18 @@ public sealed interface ExtensionReply {
     ) : ExtensionReply {
         override fun toString(): String = "Error(code=$code, message=$message, data=$data)"
     }
+}
+
+/** One open `subscriptions/listen` stream, as an extension feeds it. */
+public interface ListenStream {
+    /**
+     * Queues the notification [method] with [params] on the stream; the bridge tags it with the
+     * subscription id. Never suspends. Returns `false` once the stream has ended.
+     */
+    public fun send(method: String, params: JsonObject): Boolean
+
+    /** Runs [action] once when the stream ends, or at once if it already has. */
+    public fun invokeOnClose(action: () -> Unit)
 }
 
 /** Starts a `tools/call` in a session that may outlive the request that brought it. */

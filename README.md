@@ -157,7 +157,11 @@ val bridge = ModernBridge(server) {
   bits.
 - A task's SDK session stays open, and in `server.sessions`, until the task ends. `bridge.close()`
   cancels the tasks still running, and `serveDualEraStdio` closes the bridge when stdin ends.
-- `notifications/tasks` is not sent: clients poll `tasks/get` at the `pollIntervalMs` the task gives.
+- A `subscriptions/listen` stream with `notifications.taskIds` gets `notifications/tasks` for each of
+  those tasks: the task as it is when the stream opens, then again on each change until it ends, each
+  time what `tasks/get` would answer. The acknowledgement lists only the ids it found, and the request
+  needs the extension declared (else -32021). Clients that don't listen poll `tasks/get` at the task's
+  `pollIntervalMs`.
 
 ## Adopting kt-mcpx
 

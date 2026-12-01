@@ -4,6 +4,7 @@ import app.oreshkov.ktmcpx.ModernBridge
 import app.oreshkov.ktmcpx.ModernErrorCodes
 import app.oreshkov.ktmcpx.ModernHeaderNames
 import app.oreshkov.ktmcpx.ModernProtocol
+import app.oreshkov.ktmcpx.fixture.fixtureBridge
 import app.oreshkov.ktmcpx.fixture.fixtureModule
 import app.oreshkov.ktmcpx.fixture.fixtureServer
 import app.oreshkov.ktmcpx.testing.ModernContract
@@ -30,6 +31,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -252,6 +255,34 @@ class DualEraTest {
                 listOf("notifications/subscriptions/acknowledged", "notifications/tools/list_changed"),
                 response.notifications.map { it["method"]!!.jsonPrimitive.content },
             )
+            assertEquals("complete", response.result!!["resultType"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `a listen stream with taskIds carries the task's notifications over SSE`() = testApplication {
+        val server = fixtureServer()
+        val bridge = fixtureBridge(server)
+        application { routing { dualEra("/mcp") { bridge } } }
+        val capabilities = buildJsonObject {
+            put("extensions", buildJsonObject { put(ModernTestClient.TASKS_EXTENSION_ID, buildJsonObject {}) })
+        }
+        val client = ModernTestClient(client, "/mcp", clientCapabilities = capabilities, extraHeaders = LOCALHOST)
+        val taskId = client.callTool("slow_compute", buildJsonObject { put("seconds", 1) })["taskId"]!!.jsonPrimitive.content
+        val filter = buildJsonObject { put("notifications", buildJsonObject { put("taskIds", buildJsonArray { add(taskId) }) }) }
+
+        coroutineScope {
+            val listening = async { client.send("subscriptions/listen", filter) }
+            assertEquals("completed", withTimeout(10.seconds) { client.awaitTask(taskId) }["status"]!!.jsonPrimitive.content)
+            delay(200)
+            bridge.close()
+            val response = withTimeout(5.seconds) { listening.await() }
+
+            assertTrue(response.isEventStream, response.toString())
+            val (ack, tasks) = response.notifications.first() to response.notifications.drop(1)
+            assertEquals(filter["notifications"], ack["params"]!!.jsonObject["notifications"])
+            assertEquals(setOf("notifications/tasks"), tasks.map { it["method"]!!.jsonPrimitive.content }.toSet())
+            assertEquals(listOf("working", "completed"), tasks.map { it["params"]!!.jsonObject["status"]!!.jsonPrimitive.content })
             assertEquals("complete", response.result!!["resultType"]!!.jsonPrimitive.content)
         }
     }

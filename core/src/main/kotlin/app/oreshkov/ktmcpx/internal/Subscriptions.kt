@@ -2,6 +2,7 @@ package app.oreshkov.ktmcpx.internal
 
 import app.oreshkov.ktmcpx.ModernErrorCodes
 import app.oreshkov.ktmcpx.ModernMetaKeys
+import app.oreshkov.ktmcpx.extension.ListenStream
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
@@ -112,9 +113,37 @@ internal class SubscriptionHub(private val server: Server) {
         val capabilities: JsonObject get() = initializeResult.obj("capabilities") ?: EMPTY_OBJECT
     }
 
-    /** One open `subscriptions/listen` stream. [events] closes when the bridge shuts the stream down. */
-    class Stream(val filter: SubscriptionFilter, val id: JsonElement, val serverInfo: JsonObject?) {
+    /**
+     * One open `subscriptions/listen` stream. [events] closes when the bridge shuts the stream down; the
+     * [invokeOnClose] actions run once the stream is unregistered.
+     */
+    class Stream(val filter: SubscriptionFilter, val id: JsonElement, val serverInfo: JsonObject?) : ListenStream {
         val events: Channel<JsonObject> = Channel(Channel.UNLIMITED)
+        private val closeActions = mutableListOf<() -> Unit>()
+        private var ended = false
+
+        override fun send(method: String, params: JsonObject): Boolean {
+            val notification = buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("method", method)
+                put("params", params)
+            }
+            return events.trySend(tagged(notification, id)).isSuccess
+        }
+
+        override fun invokeOnClose(action: () -> Unit) {
+            val runNow = synchronized(closeActions) { ended.also { if (!it) closeActions += action } }
+            if (runNow) action()
+        }
+
+        fun end() {
+            events.close()
+            val actions = synchronized(closeActions) {
+                ended = true
+                closeActions.toList().also { closeActions.clear() }
+            }
+            actions.forEach { it() }
+        }
     }
 
     /**
@@ -152,6 +181,7 @@ internal class SubscriptionHub(private val server: Server) {
     }
 
     private suspend fun unregister(stream: Stream) = mutex.withLock {
+        stream.end()
         if (!streams.remove(stream)) return@withLock
         val hub = open ?: return@withLock
         stream.filter.resourceSubscriptions.orEmpty().forEach { uri ->
@@ -218,12 +248,15 @@ internal fun listenResult(subscriptionId: JsonElement, serverInfo: JsonObject?):
     })
 }
 
-/** `notifications/subscriptions/acknowledged`, the first message on a stream. */
-internal fun acknowledgement(filter: SubscriptionFilter, subscriptionId: JsonElement): JsonObject = tagged(
+/**
+ * `notifications/subscriptions/acknowledged`, the first message on a stream, with the honoured
+ * [notifications] filter.
+ */
+internal fun acknowledgement(notifications: JsonObject, subscriptionId: JsonElement): JsonObject = tagged(
     buildJsonObject {
         put("jsonrpc", "2.0")
         put("method", "notifications/subscriptions/acknowledged")
-        put("params", buildJsonObject { put("notifications", filter.toJson()) })
+        put("params", buildJsonObject { put("notifications", notifications) })
     },
     subscriptionId,
 )

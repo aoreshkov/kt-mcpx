@@ -247,15 +247,24 @@ public class ModernBridge(
     /**
      * `subscriptions/listen`: the acknowledgement first, then every notification the filter lets through,
      * until the client goes away (the call is cancelled) or [close] ends the stream with its result.
+     * Installed extensions add the filter fields they own, and may refuse the request.
      */
     private suspend fun listen(request: ValidRequest, onNotification: suspend (JsonObject) -> Unit): ModernReply {
-        val requested = checkNotNull(SubscriptionFilter.parse(request.params["notifications"])) { "validated" }
-        val serverInfo = subscriptions.listen(requested, request.id) { stream ->
-            onNotification(acknowledgement(stream.filter, request.id))
+        val notifications = request.params["notifications"] as JsonObject
+        val requested = checkNotNull(SubscriptionFilter.parse(notifications)) { "validated" }
+        val listeners = extensions.filter { extension -> extension.listenFilters.any { it in notifications } }
+        return subscriptions.listen(requested, request.id) opened@{ stream ->
+            var honored = stream.filter.toJson()
+            for (extension in listeners) {
+                when (val reply = extension.listen(extensionRequest(request), stream)) {
+                    is ExtensionReply.Error -> return@opened response(rpcError(request.id, reply.code, reply.message, reply.data))
+                    is ExtensionReply.Result -> honored = JsonObject(honored + reply.result.filterKeys { it in extension.listenFilters })
+                }
+            }
+            onNotification(acknowledgement(honored, request.id))
             for (event in stream.events) onNotification(event)
-            stream.serverInfo
-        }
-        return response(rpcResult(request.id, listenResult(request.id, serverInfo)))
+            response(rpcResult(request.id, listenResult(request.id, stream.serverInfo)))
+        } ?: response(rpcResult(request.id, listenResult(request.id, null)))
     }
 
     /** The parts of a registered tool's input schema that can carry `x-mcp-header` annotations. */
