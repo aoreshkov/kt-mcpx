@@ -78,11 +78,15 @@ internal val LOG_LEVELS: List<String> = listOf("debug", "info", "notice", "warni
  * Checks one modern message, in the order the conformance suite pins down: JSON, JSON-RPC shape,
  * `Mcp-Method`, method, `_meta`, `MCP-Protocol-Version`, supported version, `Mcp-Name`, then the
  * `Mcp-Param-*` headers of a `tools/call` whose tool [toolInputSchema] knows.
+ *
+ * [extensionMethods] are the methods installed extensions add, each with the `params` field its
+ * `Mcp-Name` header mirrors, or `null`.
  */
 internal fun validate(
     text: String,
     headers: ModernHeaders?,
     toolInputSchema: (String) -> JsonObject? = { null },
+    extensionMethods: Map<String, String?> = emptyMap(),
 ): Validation {
     val element = try {
         STRICT_JSON.parseToJsonElement(text)
@@ -112,7 +116,7 @@ internal fun validate(
     if (headers != null && headers.method != method) {
         return reject(id, ModernErrorCodes.HEADER_MISMATCH, headerMismatch(ModernHeaderNames.METHOD,headers.method, method))
     }
-    if (method != DISCOVER_METHOD && method != LISTEN_METHOD && method !in FORWARDED_METHODS) {
+    if (method != DISCOVER_METHOD && method != LISTEN_METHOD && method !in FORWARDED_METHODS && method !in extensionMethods) {
         return reject(id, ModernErrorCodes.METHOD_NOT_FOUND, "Method not found: $method")
     }
 
@@ -138,7 +142,7 @@ internal fun validate(
             },
         )
     }
-    val nameField = NAME_FIELDS[method]
+    val nameField = NAME_FIELDS[method] ?: extensionMethods[method]
     if (headers != null && nameField != null) {
         val bodyValue = params.string(nameField)
         val headerValue = headers.name?.let(::decodeHeaderValue)

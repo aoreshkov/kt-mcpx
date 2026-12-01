@@ -52,7 +52,35 @@ class DualEraTest {
     fun `the fixture endpoint passes the contract kit`() = testApplication {
         application { fixtureModule() }
 
-        ModernContract.verify(modernClient(), ToolProbe("test_simple_text")).assertPassed()
+        val report = ModernContract.verify(modernClient(), ToolProbe("test_simple_text"))
+        report.assertPassed()
+        assertTrue(report.checks.any { it.name.startsWith("tasks/get without Mcp-Name") }, report.toString())
+    }
+
+    @Test
+    fun `a task runs past its request, and a question waits for tasks-update`() = testApplication {
+        application { fixtureModule() }
+        val capabilities = buildJsonObject {
+            put("extensions", buildJsonObject { put(ModernTestClient.TASKS_EXTENSION_ID, buildJsonObject {}) })
+            put("elicitation", buildJsonObject { put("form", buildJsonObject {}) })
+        }
+        val client = ModernTestClient(client, "/mcp", clientCapabilities = capabilities, extraHeaders = LOCALHOST)
+
+        val created = client.callTool("confirm_delete", buildJsonObject { put("filename", "a.txt") })
+        assertEquals("task", created["resultType"]!!.jsonPrimitive.content)
+        val taskId = created["taskId"]!!.jsonPrimitive.content
+        val waiting = withTimeout(10.seconds) { client.awaitTask(taskId) }
+        assertEquals("input_required", waiting["status"]!!.jsonPrimitive.content)
+        val key = waiting["inputRequests"]!!.jsonObject.keys.single()
+
+        client.updateTask(taskId, mapOf(key to buildJsonObject {
+            put("action", "accept")
+            put("content", buildJsonObject { put("confirm", true) })
+        }))
+        val done = withTimeout(10.seconds) { client.awaitTask(taskId) }
+        assertEquals("completed", done["status"]!!.jsonPrimitive.content)
+        val text = done["result"]!!.jsonObject["content"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
+        assertEquals("delete: Accept, confirm=true", text)
     }
 
     @Test

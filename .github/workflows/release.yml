@@ -116,9 +116,9 @@ jobs:
             echo "::error::Unsigned files: $unsigned"
             exit 1
           fi
-          # Only the four published modules, each at the released version.
+          # Only the five published modules, each at the released version.
           unexpected=$(find "$STAGING" -mindepth 5 -maxdepth 5 -type d \
-            | grep -vE "/app/oreshkov/ktmcpx/kt-mcpx-(core|ktor|stdio|testing)/$VERSION$" || true)
+            | grep -vE "/app/oreshkov/ktmcpx/kt-mcpx-(core|ktor|stdio|tasks|testing)/$VERSION$" || true)
           if [ -n "$unexpected" ]; then
             echo "::error::Unexpected directories in the bundle: $unexpected"
             exit 1

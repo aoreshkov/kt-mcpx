@@ -1,5 +1,6 @@
 package app.oreshkov.ktmcpx.stdio
 
+import app.oreshkov.ktmcpx.fixture.fixtureBridge
 import app.oreshkov.ktmcpx.fixture.fixtureServer
 import app.oreshkov.ktmcpx.testing.ModernContract
 import app.oreshkov.ktmcpx.testing.ModernResponse
@@ -11,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,11 +24,33 @@ class StdioContractTest {
     @Test
     fun `the fixture server passes the contract kit over stdio`() = runBlocking {
         withTimeout(30.seconds) {
-            withModernStdioClient(fixtureServer()) { client ->
+            val server = fixtureServer()
+            withModernStdioClient(server, fixtureBridge(server)) { client ->
                 assertFalse(client.transport.isHttp)
                 val report = ModernContract.verify(client, ToolProbe("test_simple_text"))
                 report.assertPassed()
                 assertTrue(report.checks.none { "HTTP" in it.name || "Mcp-" in it.name }, report.toString())
+                assertTrue(report.checks.any { it.name.startsWith("tasks/get of an unknown task") }, report.toString())
+            }
+        }
+    }
+
+    @Test
+    fun `a task runs over stdio`() = runBlocking {
+        withTimeout(30.seconds) {
+            val server = fixtureServer()
+            withModernStdioClient(server, fixtureBridge(server)) { stdio ->
+                val capabilities = buildJsonObject {
+                    put("extensions", buildJsonObject { put(ModernTestClient.TASKS_EXTENSION_ID, buildJsonObject {}) })
+                }
+                val client = ModernTestClient(stdio.transport, clientCapabilities = capabilities)
+                val created = client.callTool("slow_compute", buildJsonObject {
+                    put("seconds", 1)
+                    put("label", "stdio")
+                })
+                assertEquals("task", created["resultType"]?.jsonPrimitive?.content)
+                val done = client.awaitTask(created["taskId"]!!.jsonPrimitive.content)
+                assertEquals("completed", done["status"]?.jsonPrimitive?.content)
             }
         }
     }

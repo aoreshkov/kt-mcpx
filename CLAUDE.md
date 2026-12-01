@@ -27,6 +27,11 @@ Analysis and plan documents live in `docs/`, which is private and git-ignored.
     id; `SdkContextContractTest` pins the SDK behaviour this needs). `BridgeSessions.kt`'s public
     `isKtMcpxSession` relies on that transport being the bridge's alone. The concurrency caps are
     `Config.maxConcurrentRequests`/`maxListenStreams`, taken in `ModernBridge.handle` after validation.
+    Extension SPI: `extension/BridgeExtension.kt` (`@SubclassOptInRequired(KtMcpxExtensionApi)`),
+    installed with `Config.install`. An extension adds methods (validation lets them through, with their
+    `Mcp-Name` field), is advertised in discover, and is offered every `tools/call`; its `Detach` runs the
+    call in `internal/DetachedSession.kt`, which behaves like a `SyntheticSession` until the window passes,
+    then runs on in the bridge's `detachedScope` and holds later questions for `DetachedCall.answer`.
   - `ktor/` (`:kt-mcpx-ktor`): `Route.dualEra(path) { bridge }`, with the header-only selector that routes
     modern POSTs (`ModernRequestSelector`) and lazy SSE.
   - `stdio/` (`:kt-mcpx-stdio`): `serveDualEraStdio(server, bridge) { legacySession -> }` in place of
@@ -34,6 +39,10 @@ Analysis and plan documents live in `docs/`, which is private and git-ignored.
     `notifications/cancelled` cancels a modern request in flight. Lines are read by `BoundedLines.kt`,
     which skips a line over `maxLineLength` without buffering it. Its tests replay a scrubbed Claude Code
     stdio capture (`src/test/resources/`).
+  - `tasks/` (`:kt-mcpx-tasks`): `ModernBridge.Config.installTasks { }`, the Tasks extension on the core
+    SPI. Public API is only `installTasks`, `TasksConfig` and `ModernTasks.EXTENSION_ID`; the
+    `BridgeExtension` is `internal/TaskExtension.kt`, the in-memory table `internal/TaskTable.kt`. Tools opt
+    in with the SDK's `ToolExecution(taskSupport)`.
   - `testing/` (`:kt-mcpx-testing`): `ModernTestClient` on a `ModernTestTransport` (HTTP, or stdio via
     `ModernStdioTestTransport` and `withModernStdioClient`, which runs `serveDualEraStdio` over in-memory
     pipes), the `ModernContract` kit (header and status checks only over HTTP), and `CapturedTraffic`.
@@ -41,9 +50,10 @@ Analysis and plan documents live in `docs/`, which is private and git-ignored.
     module's tests run the contract over stdio (`StdioContractTest`).
 - `fixture-server/`: the conformance fixture server (the suite's `test_*` tools, `test_custom_headers`
   with `x-mcp-header` annotations, the `test_input_required_result_*` tools and prompt asking through
-  plain SDK calls, the `test_trigger_*_change` tools, prompts, resources, a template and a per-session
-  completion handler, registered with SDK APIs). It serves both eras on
-  `/mcp`. Never published. `./gradlew :fixture-server:installDist`, then
+  plain SDK calls, the `test_trigger_*_change` tools, the Tasks scenarios' tools (`slow_compute`,
+  `confirm_delete`, …, with `ToolExecution(taskSupport)`), prompts, resources, a template and a
+  per-session completion handler, registered with SDK APIs). `fixtureBridge(server)` installs tasks;
+  tests that need them use it. It serves both eras on `/mcp`. Never published. `./gradlew :fixture-server:installDist`, then
   `fixture-server/build/install/fixture-server/bin/fixture-server [port]` (default 3000), or
   `... fixture-server --stdio [trace-file]` for both eras on stdio (the trace gets every stdin line).
 - `.github/conformance/`: the pinned suite (`@modelcontextprotocol/conformance` alpha) and one baseline per

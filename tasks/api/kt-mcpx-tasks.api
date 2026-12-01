@@ -1,0 +1,21 @@
+public final class app/oreshkov/ktmcpx/tasks/ModernTasks {
+	public static final field EXTENSION_ID Ljava/lang/String;
+	public static final field INSTANCE Lapp/oreshkov/ktmcpx/tasks/ModernTasks;
+}
+
+public final class app/oreshkov/ktmcpx/tasks/ModernTasksKt {
+	public static final fun installTasks (Lapp/oreshkov/ktmcpx/ModernBridge$Config;Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun installTasks$default (Lapp/oreshkov/ktmcpx/ModernBridge$Config;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+}
+
+public final class app/oreshkov/ktmcpx/tasks/TasksConfig {
+	public final fun getCreationWindow-UwyO8pc ()J
+	public final fun getMaxTasks ()I
+	public final fun getPollInterval-UwyO8pc ()J
+	public final fun getTtl-UwyO8pc ()J
+	public final fun setCreationWindow-LRDsOJo (J)V
+	public final fun setMaxTasks (I)V
+	public final fun setPollInterval-LRDsOJo (J)V
+	public final fun setTtl-LRDsOJo (J)V
+}
+

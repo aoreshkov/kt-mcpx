@@ -1,8 +1,17 @@
 package app.oreshkov.ktmcpx
 
+import app.oreshkov.ktmcpx.extension.BridgeExtension
+import app.oreshkov.ktmcpx.extension.Detach
+import app.oreshkov.ktmcpx.extension.DetachedStart
+import app.oreshkov.ktmcpx.extension.DetachedState
+import app.oreshkov.ktmcpx.extension.ExtensionReply
+import app.oreshkov.ktmcpx.extension.ExtensionRequest
 import app.oreshkov.ktmcpx.internal.DISCOVER_METHOD
+import app.oreshkov.ktmcpx.internal.DetachedOutcome
+import app.oreshkov.ktmcpx.internal.DetachedSession
 import app.oreshkov.ktmcpx.internal.ELICITATION_METHOD
 import app.oreshkov.ktmcpx.internal.EMPTY_OBJECT
+import app.oreshkov.ktmcpx.internal.FORWARDED_METHODS
 import app.oreshkov.ktmcpx.internal.HTTP_SERVICE_UNAVAILABLE
 import app.oreshkov.ktmcpx.internal.INPUT_REQUIRED_METHODS
 import app.oreshkov.ktmcpx.internal.INPUT_RESPONSES
@@ -23,6 +32,7 @@ import app.oreshkov.ktmcpx.internal.ValidRequest
 import app.oreshkov.ktmcpx.internal.Validation
 import app.oreshkov.ktmcpx.internal.capabilityFor
 import app.oreshkov.ktmcpx.internal.discoverResult
+import app.oreshkov.ktmcpx.internal.errorObject
 import app.oreshkov.ktmcpx.internal.httpStatusFor
 import app.oreshkov.ktmcpx.internal.inputRequestOf
 import app.oreshkov.ktmcpx.internal.inputRequiredResult
@@ -39,7 +49,12 @@ import app.oreshkov.ktmcpx.internal.validate
 import app.oreshkov.ktmcpx.internal.with
 import app.oreshkov.ktmcpx.internal.without
 import io.modelcontextprotocol.kotlin.sdk.server.Server
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -59,8 +74,8 @@ import kotlin.time.Duration.Companion.minutes
  *
  * `server/discover` is answered from the server's own `initialize` answer. Every other request runs
  * through a short-lived SDK session created for it and closed after it, so tools, resources, prompts and
- * per-session handlers work unchanged, and nothing outlives the request. Legacy traffic never reaches
- * the bridge.
+ * per-session handlers work unchanged, and nothing outlives the request (unless an installed extension,
+ * such as `kt-mcpx-tasks`, keeps a `tools/call` running). Legacy traffic never reaches the bridge.
  *
  * ```kotlin
  * val bridge = ModernBridge(server) {
@@ -79,10 +94,33 @@ public class ModernBridge(
     private val subscriptions = SubscriptionHub(server)
     private val requestPermits = Semaphore(config.maxConcurrentRequests)
     private val listenPermits = Semaphore(config.maxListenStreams)
+    private val extensions: List<BridgeExtension> = config.extensions.toList()
+    private val extensionByMethod: Map<String, BridgeExtension> =
+        extensions.flatMap { extension -> extension.methods.keys.map { it to extension } }.toMap()
+    private val extensionNameFields: Map<String, String?> = extensions.fold(emptyMap()) { all, extension -> all + extension.methods }
+    private val advertisedExtensions = JsonObject(extensions.associate { it.id to it.settings })
+
+    /** Where calls that outlive their request run (see [Detach]); cancelled by [close]. */
+    private val detachedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("kt-mcpx-detached"))
 
     /** Settings of a [ModernBridge]. */
     public class Config internal constructor() {
         internal val cachePolicies = mutableMapOf<CacheableMethod, CachePolicy>()
+        internal val extensions = mutableListOf<BridgeExtension>()
+
+        /**
+         * Serves a 2026-07-28 extension, such as `ModernTasks` from `kt-mcpx-tasks`: it is advertised in
+         * `server/discover`, its methods are let through, and it sees every `tools/call` first, in the
+         * order installed.
+         */
+        public fun install(extension: BridgeExtension) {
+            require(extension.id.isNotBlank()) { "An extension needs an id" }
+            require(extensions.none { it.id == extension.id }) { "The extension ${extension.id} is already installed" }
+            val taken = CORE_METHODS + extensions.flatMap { it.methods.keys }
+            val clash = extension.methods.keys.firstOrNull { it in taken }
+            require(clash == null) { "The extension ${extension.id} adds $clash, which is already served" }
+            extensions += extension
+        }
 
         /**
          * How long one request may run before the bridge gives up on it with -32603. Unlimited by
@@ -148,6 +186,7 @@ public class ModernBridge(
 
         private companion object {
             const val MIN_SECRET_BYTES = 32
+            val CORE_METHODS: Set<String> = FORWARDED_METHODS + DISCOVER_METHOD + LISTEN_METHOD
         }
 
         internal fun cachePolicy(method: CacheableMethod): CachePolicy = cachePolicies[method] ?: CachePolicy.DEFAULT
@@ -169,7 +208,7 @@ public class ModernBridge(
         message: String,
         headers: ModernHeaders?,
         onNotification: suspend (JsonObject) -> Unit = {},
-    ): ModernReply = when (val validation = validate(message, headers, ::toolInputSchema)) {
+    ): ModernReply = when (val validation = validate(message, headers, ::toolInputSchema, extensionNameFields)) {
         is Validation.Notification -> ModernReply.Accepted
         is Validation.Rejected -> response(validation.message)
         is Validation.Valid -> {
@@ -196,11 +235,13 @@ public class ModernBridge(
 
     /**
      * Ends every open `subscriptions/listen` stream with its final result, so each [handle] call serving
-     * one returns, and refuses new ones the same way. Call it before the server shuts down. Other
-     * requests are not affected.
+     * one returns, and refuses new ones the same way. Then closes the installed extensions and stops
+     * the calls they kept running. Call it before the server shuts down. Other requests are not affected.
      */
     public suspend fun close() {
         subscriptions.close()
+        extensions.forEach { it.close() }
+        detachedScope.cancel()
     }
 
     /**
@@ -237,15 +278,7 @@ public class ModernBridge(
         }
         return try {
             withTimeout(config.requestTimeout) {
-                val session = SyntheticSession(server, request.meta.clientCapabilities, request.meta.clientInfo, config.inputRequestWindow)
-                session.run(relay, { serverRequest -> decide(serverRequest, request, round) }) { initializeResult, forward ->
-                    if (request.method == DISCOVER_METHOD) {
-                        val result = discoverResult(initializeResult, config.cachePolicy(CacheableMethod.ServerDiscover))
-                        response(rpcResult(request.id, result))
-                    } else {
-                        response(answer(request, forward(forwardedRequest(request)), serverInfo(initializeResult), round))
-                    }
-                }
+                served(request, extensionReply(request, round, relay)) ?: forward(request, round, relay)
             }
         } catch (e: TimeoutCancellationException) {
             response(rpcError(request.id, ModernErrorCodes.INTERNAL_ERROR, "The request did not finish within ${config.requestTimeout}"))
@@ -255,6 +288,105 @@ public class ModernBridge(
             response(rpcError(request.id, ModernErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message ?: e::class.simpleName}"))
         } finally {
             open.set(false)
+        }
+    }
+
+    /** Runs [request] through a short-lived SDK session; `server/discover` is answered from its `initialize`. */
+    private suspend fun forward(request: ValidRequest, round: InputRound, relay: suspend (JsonObject) -> Unit): ModernReply {
+        val session = SyntheticSession(server, request.meta.clientCapabilities, request.meta.clientInfo, config.inputRequestWindow)
+        return session.run(relay, { serverRequest -> decide(serverRequest, request, round) }) { initializeResult, forward ->
+            if (request.method == DISCOVER_METHOD) {
+                val result = discoverResult(initializeResult, config.cachePolicy(CacheableMethod.ServerDiscover), advertisedExtensions)
+                response(rpcResult(request.id, result))
+            } else {
+                response(answer(request, forward(forwardedRequest(request)), serverInfo(initializeResult), round))
+            }
+        }
+    }
+
+    /**
+     * What an installed extension answers: a request for one of its methods, or a `tools/call` it takes
+     * over. `null` when none does.
+     */
+    private suspend fun extensionReply(request: ValidRequest, round: InputRound, relay: suspend (JsonObject) -> Unit): ExtensionReply? {
+        extensionByMethod[request.method]?.let { return it.handle(extensionRequest(request)) }
+        if (request.method != "tools/call" || extensions.isEmpty()) return null
+        val tool = request.params.string("name")?.let { server.tools[it]?.tool }
+        val detach = DetachOnce(request, round, relay)
+        for (extension in extensions) {
+            val reply = extension.toolCall(extensionRequest(request), tool, detach)
+            if (reply != null) return reply
+            check(!detach.started) { "The extension ${extension.id} started the call but returned no reply" }
+        }
+        return null
+    }
+
+    private fun extensionRequest(request: ValidRequest) =
+        ExtensionRequest(request.method, request.params.without("_meta"), request.meta.clientCapabilities)
+
+    private fun served(request: ValidRequest, reply: ExtensionReply?): ModernReply? = when (reply) {
+        null -> null
+        is ExtensionReply.Result -> response(rpcResult(request.id, reply.result))
+        is ExtensionReply.Error -> response(rpcError(request.id, reply.code, reply.message, reply.data))
+    }
+
+    /** [Detach] for one `tools/call`: a [DetachedSession] in [detachedScope]. */
+    private inner class DetachOnce(
+        private val request: ValidRequest,
+        private val round: InputRound,
+        private val relay: suspend (JsonObject) -> Unit,
+    ) : Detach {
+        private val once = AtomicBoolean(false)
+        val started: Boolean get() = once.get()
+
+        override suspend fun start(window: Duration): DetachedStart {
+            check(once.compareAndSet(false, true)) { "Detach.start runs at most once per request" }
+            val session = DetachedSession(
+                server = server,
+                scope = detachedScope,
+                clientCapabilities = request.meta.clientCapabilities,
+                clientInfo = request.meta.clientInfo,
+                inputWindow = config.inputRequestWindow,
+                decide = { serverRequest -> decide(serverRequest, request, round) },
+                relay = relay,
+                ended = { ended(it, request) },
+            )
+            return when (val outcome = session.start(forwardedRequest(request), window)) {
+                is DetachedOutcome.Running -> DetachedStart.Running(outcome.call)
+                is DetachedOutcome.Settled -> {
+                    val message = answer(request, outcome.outcome, serverInfo(outcome.initializeResult), round)
+                    DetachedStart.Settled(extensionReplyOf(message))
+                }
+            }
+        }
+    }
+
+    /** A JSON-RPC response or error as an [ExtensionReply]. */
+    private fun extensionReplyOf(message: JsonObject): ExtensionReply {
+        val error = message.obj("error") ?: return ExtensionReply.Result(message.obj("result") ?: EMPTY_OBJECT)
+        return ExtensionReply.Error(
+            code = (error["code"] as? JsonPrimitive)?.intOrNull ?: ModernErrorCodes.INTERNAL_ERROR,
+            message = error.string("message").orEmpty(),
+            data = error["data"],
+        )
+    }
+
+    /**
+     * How a detached call ended, from the session's answer: errors as their 2026-07-28 codes, an SDK
+     * missing-capability result as -32021. Questions are held after detaching, so it never ends needing input.
+     */
+    private fun ended(outcome: SyntheticOutcome, request: ValidRequest): DetachedState.Ended = when (outcome) {
+        is SyntheticOutcome.Aborted -> DetachedState.Failed(outcome.error)
+        is SyntheticOutcome.InputRequired -> DetachedState.Failed(errorObject(ModernErrorCodes.INTERNAL_ERROR, "The call ended waiting for input"))
+        is SyntheticOutcome.Answered -> {
+            val message = outcome.message
+            val missing = missingCapabilityIn(message, request.meta.clientCapabilities)
+            val error = message.obj("error")
+            when {
+                missing != null -> DetachedState.Failed(missing.error())
+                error != null -> DetachedState.Failed(modernError(error))
+                else -> DetachedState.Completed(message.obj("result") ?: EMPTY_OBJECT)
+            }
         }
     }
 
@@ -274,11 +406,12 @@ public class ModernBridge(
     }
 
     /**
-     * The request as the SDK session sees it: `_meta` without the modern keys, no MRTR fields. The session
-     * forwards it under its own id; the client's id is restored in the answer.
+     * The request as the SDK session sees it: `_meta` without the modern keys, no MRTR fields, and no
+     * legacy `task` hint (2026-07-28 removed it; an adopter's legacy task handler would answer it with a
+     * legacy task). The session forwards it under its own id; the client's id is restored in the answer.
      */
     private fun forwardedRequest(request: ValidRequest): JsonObject {
-        val plain = request.params.without(INPUT_RESPONSES, REQUEST_STATE)
+        val plain = request.params.without(INPUT_RESPONSES, REQUEST_STATE, LEGACY_TASK_PARAM)
         val params = if (request.meta.passThrough.isEmpty()) {
             plain.without("_meta")
         } else {
@@ -418,3 +551,6 @@ public class ModernBridge(
         return ModernReply.Response(message, httpStatusFor(code))
     }
 }
+
+/** The 2025-11-25 `tools/call` hint asking for a task, which 2026-07-28 removed. */
+private const val LEGACY_TASK_PARAM = "task"

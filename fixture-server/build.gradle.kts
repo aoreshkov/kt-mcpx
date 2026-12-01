@@ -14,6 +14,7 @@ plugins {
 dependencies {
     implementation(project(":kt-mcpx-ktor"))
     implementation(project(":kt-mcpx-stdio"))
+    implementation(project(":kt-mcpx-tasks"))
     implementation(libs.ktor.server.cio)
     implementation(libs.kotlin.logging)
     implementation(libs.kotlinx.coroutines.core)

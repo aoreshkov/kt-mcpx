@@ -122,22 +122,6 @@ internal class SyntheticSession(
         }
     }
 
-    /**
-     * Works around an SDK 0.16.0 race: closing a session clears its connection before it cancels the
-     * session's notification job, so a `list_changed` being delivered at that moment throws
-     * "Not connected" as an uncaught exception. A registry change during the call starts such a delivery
-     * to this very session, so the session stays open until the notification has arrived and no further
-     * one followed for [LIST_CHANGED_QUIET], or until [LIST_CHANGED_WAIT] passes.
-     */
-    private suspend fun awaitListChanged(listChanged: Channel<Unit>) {
-        withTimeoutOrNull(LIST_CHANGED_WAIT) {
-            listChanged.receive()
-            do {
-                val another = withTimeoutOrNull(LIST_CHANGED_QUIET) { listChanged.receive() }
-            } while (another != null)
-        }
-    }
-
     private fun decide(request: JSONRPCRequest, decision: ServerRequestDecision): JSONRPCMessage? = when (decision) {
         is ServerRequestDecision.Answer ->
             rpcResult(McpIdJson.encode(request.id), decision.result).toRpcMessage()
@@ -185,10 +169,26 @@ internal class SyntheticSession(
             put("name", "kt-mcpx-synthetic")
             put("version", "0")
         }
+    }
+}
 
-        const val LIST_CHANGED_SUFFIX = "/list_changed"
-        val LIST_CHANGED_WAIT: Duration = 500.milliseconds
-        val LIST_CHANGED_QUIET: Duration = 50.milliseconds
+internal const val LIST_CHANGED_SUFFIX: String = "/list_changed"
+private val LIST_CHANGED_WAIT: Duration = 500.milliseconds
+private val LIST_CHANGED_QUIET: Duration = 50.milliseconds
+
+/**
+ * Works around an SDK 0.16.0 race: closing a session clears its connection before it cancels the
+ * session's notification job, so a `list_changed` being delivered at that moment throws
+ * "Not connected" as an uncaught exception. A registry change during the call starts such a delivery
+ * to this very session, so the session stays open until the notification has arrived and no further
+ * one followed for [LIST_CHANGED_QUIET], or until [LIST_CHANGED_WAIT] passes.
+ */
+internal suspend fun awaitListChanged(listChanged: Channel<Unit>) {
+    withTimeoutOrNull(LIST_CHANGED_WAIT) {
+        listChanged.receive()
+        do {
+            val another = withTimeoutOrNull(LIST_CHANGED_QUIET) { listChanged.receive() }
+        } while (another != null)
     }
 }
 

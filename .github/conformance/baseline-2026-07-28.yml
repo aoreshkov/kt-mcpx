@@ -5,8 +5,9 @@
 # ("stale baseline"), so the list shrinks as features land. Every required scenario passes.
 server: []
 
-# Run but never scored, so not listed (the baseline check ignores them):
-# - tasks-* (extension): the io.modelcontextprotocol/tasks extension is planned for 0.3. SDK 0.16.0 has
-#   no task runtime for the bridge to map onto.
+# The tasks-* scenarios (the io.modelcontextprotocol/tasks extension) are run but never scored. They
+# pass: the fixture server installs kt-mcpx-tasks.
+#
+# Run but never scored, and failing, so not listed (the baseline check ignores them):
 # - json-schema-2020-12 (pending): SDK 0.16.0's ToolSchema has no additionalProperties, allOf/anyOf
 #   or if/then/else, so an SDK-registered tool cannot carry the scenario's input schema.

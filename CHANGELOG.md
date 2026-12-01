@@ -8,11 +8,35 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ## [Unreleased]
 
+Built against Kotlin SDK 0.16, like 0.2.
+
 ### Added
 
+- `kt-mcpx-tasks`, a new module: the 2026-07-28 Tasks extension (`io.modelcontextprotocol/tasks`,
+  SEP-2663), installed with `ModernBridge(server) { installTasks { … } }`. A tool registered with the
+  SDK's `ToolExecution(taskSupport = Optional | Required)` runs as a task for a client that declares the
+  extension: it answers as usual if it ends within `creationWindow` (default 250 ms), asks within that
+  window through MRTR, and otherwise answers `resultType: "task"` and runs on. `tasks/get` inlines the
+  open questions, the result or the error; a question asked during the task waits for `tasks/update`;
+  `tasks/cancel` cancels the handler. A `Required` tool gets -32021 from a client without the extension.
+  Tasks live in memory for `ttl` (default 1 hour), at most `maxTasks` (default 1000) at once.
+- `kt-mcpx-core`: `ModernBridge.Config.install(extension)` and the `app.oreshkov.ktmcpx.extension` SPI
+  (`BridgeExtension`, implementing it needs `@OptIn(KtMcpxExtensionApi::class)`), which
+  `kt-mcpx-tasks` is built on: an extension adds methods, is advertised in `server/discover`, and can
+  take over a `tools/call`, running it in a session that outlives the request.
+- `kt-mcpx-testing`: `ModernTestClient.getTask`, `updateTask`, `cancelTask` and `awaitTask`, `Mcp-Name`
+  for task requests, and contract checks of the Tasks negotiation when `server/discover` advertises it.
 - Every published module has a CycloneDX SBOM of its runtime dependencies, on Maven Central as the
   `-cyclonedx.json` artifact (signed and provenance-attested like the jar) and attached to the GitHub
   release.
+
+### Changed
+
+- `kt-mcpx-core`: the legacy `task` hint is removed from a modern `tools/call` before the SDK sees it,
+  so an adopter's legacy task handler can't answer a 2026-07-28 client with a legacy task.
+- `kt-mcpx-core`: `ModernBridge.close()` also closes installed extensions and stops the calls they keep
+  running.
+- `kt-mcpx-stdio`: `serveDualEraStdio` closes the bridge when stdin ends.
 
 ## [0.2.0] - 2026-11-27
 

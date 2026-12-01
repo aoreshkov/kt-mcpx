@@ -39,8 +39,9 @@ public class ContractReport(public val checks: List<ContractCheck>) {
 /**
  * The 2026-07-28 contract of one modern endpoint, as the bridge implements it: `server/discover`,
  * `tools/list` and `tools/call` in the modern envelope, every request-level error row of the 2026-07-28 HTTP binding
- * with its HTTP status, the SEP-2243 `x-mcp-header` rules when a listed tool uses them, and no
- * notification on any answer that its request did not ask for. Run it against your own routes:
+ * with its HTTP status, the SEP-2243 `x-mcp-header` rules when a listed tool uses them, the Tasks
+ * extension's negotiation when it is advertised, and no notification on any answer that its request did
+ * not ask for. Run it against your own routes:
  *
  * ```kotlin
  * ModernContract.verify(ModernTestClient(client, "/mcp", extraHeaders = mapOf("Host" to "localhost")),
@@ -158,6 +159,9 @@ public object ModernContract {
         if (isHttp) {
             headerChecks(target, probe?.name ?: firstTool ?: "kt-mcpx-contract-probe", listedTools, ::check)
         }
+        if ((capabilities?.get("extensions") as? JsonObject)?.get(ModernTestClient.TASKS_EXTENSION_ID) is JsonObject) {
+            taskChecks(target, isHttp, ::check)
+        }
         for (removed in listOf("ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe", "tasks/list", "tasks/result")) {
             check("the removed method $removed is -32601${http(404)}") {
                 expectError(target.send(removed), ModernErrorCodes.METHOD_NOT_FOUND, 404)
@@ -241,6 +245,36 @@ public object ModernContract {
             }
         }
     }
+
+    /**
+     * The checks of an endpoint that advertises the Tasks extension. None needs a task: they cover the
+     * negotiation, an unknown task id and, over HTTP, the `Mcp-Name` header of task requests.
+     */
+    private suspend fun taskChecks(target: ModernTestClient, isHttp: Boolean, check: suspend (String, suspend () -> String?) -> Unit) {
+        val extension = ModernTestClient.TASKS_EXTENSION_ID
+        val declared = target.clientCapabilities["extensions"] as? JsonObject ?: JsonObject(emptyMap())
+        fun metaWith(extensions: JsonObject) = JsonObject(
+            target.defaultMeta() + (ModernMetaKeys.CLIENT_CAPABILITIES to JsonObject(target.clientCapabilities + ("extensions" to extensions))),
+        )
+        val declaring = metaWith(JsonObject(declared + (extension to JsonObject(emptyMap()))))
+        val notDeclaring = metaWith(JsonObject(declared - extension))
+        val unknown = buildJsonObject { put("taskId", UNKNOWN_TASK_ID) }
+        val http = if (isHttp) ", HTTP 400" else ""
+        check("tasks/get from a client without the Tasks extension is -32021$http") {
+            expectError(target.send("tasks/get", unknown, meta = notDeclaring), ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, 400)
+        }
+        check("tasks/get of an unknown task is -32602$http") {
+            expectError(target.send("tasks/get", unknown, meta = declaring), ModernErrorCodes.INVALID_PARAMS, 400)
+        }
+        if (isHttp) {
+            check("tasks/get without Mcp-Name is -32020, HTTP 400") {
+                val response = target.send("tasks/get", unknown, meta = declaring, headers = mapOf(ModernHeaderNames.NAME to null))
+                expectError(response, ModernErrorCodes.HEADER_MISMATCH, 400)
+            }
+        }
+    }
+
+    private const val UNKNOWN_TASK_ID = "kt-mcpx-contract-unknown-task"
 
     private fun toolCall(name: String, arguments: JsonObject = JsonObject(emptyMap())): JsonObject = buildJsonObject {
         put("name", name)
