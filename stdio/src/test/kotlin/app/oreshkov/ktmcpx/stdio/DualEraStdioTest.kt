@@ -4,6 +4,7 @@ import app.oreshkov.ktmcpx.ModernBridge
 import app.oreshkov.ktmcpx.ModernErrorCodes
 import app.oreshkov.ktmcpx.ModernMetaKeys
 import app.oreshkov.ktmcpx.ModernProtocol
+import app.oreshkov.ktmcpx.fixture.fixtureBridge
 import app.oreshkov.ktmcpx.fixture.fixtureServer
 import app.oreshkov.ktmcpx.isKtMcpxSession
 import io.modelcontextprotocol.kotlin.sdk.client.Client
@@ -266,6 +267,28 @@ class DualEraStdioTest {
     }
 
     @Test
+    fun `Claude Code 2_1_333's stdio session gets no task, because its tools call does not declare the extension`() {
+        val server = fixtureServer()
+        serve(server, bridge = fixtureBridge(server)) {
+            // Claude Code 2.1.333, default negotiation, against fixture-server --stdio with Tasks installed
+            // (tool-use id scrubbed): discover, a listen stream, discover again, the lists, slow_compute.
+            val lines = javaClass.getResource("/claude-code-2.1.333-stdio.jsonl")!!.readText().lines().filter { it.isNotBlank() }
+            val interleaved = mutableListOf<JsonObject>()
+            for (line in lines) {
+                send(line)
+                val request = Json.parseToJsonElement(line).jsonObject
+                if (request["method"]!!.jsonPrimitive.content == "subscriptions/listen") continue
+                val (before, response) = collectUntil(request["id"]!!)
+                interleaved += before
+                assertEquals("complete", response.result["resultType"]?.jsonPrimitive?.content, "not answered inline: $response")
+            }
+            val ack = interleaved.single { it["method"]?.jsonPrimitive?.content == "notifications/subscriptions/acknowledged" }
+            assertEquals(JsonPrimitive("listen:0"), ack["params"]!!.jsonObject["_meta"]!!.jsonObject["io.modelcontextprotocol/subscriptionId"])
+            assertTrue(contentText(log.last().result).startsWith("Computed"), log.last().toString())
+        }
+    }
+
+    @Test
     fun `a modern-only client sees only its responses when a handler broadcasts to every session`() = serve(
         broadcastingServer(),
     ) {
@@ -393,6 +416,7 @@ private fun serve(
     configure: suspend (ServerSession) -> Unit = {},
     bridgeConfig: ModernBridge.Config.() -> Unit = {},
     maxLineLength: Long = 4L * 1024 * 1024,
+    bridge: ModernBridge = ModernBridge(server, bridgeConfig),
     block: suspend StdioSession.() -> Unit,
 ) = runBlocking {
     val pipes = Pipes()
@@ -404,7 +428,7 @@ private fun serve(
                 val serving = launch(Dispatchers.IO) {
                     serveDualEraStdio(
                         server,
-                        ModernBridge(server, bridgeConfig),
+                        bridge,
                         pipes.serverIn,
                         pipes.serverOut,
                         maxLineLength = maxLineLength,

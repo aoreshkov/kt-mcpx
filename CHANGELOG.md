@@ -26,6 +26,9 @@ Built against Kotlin SDK 0.16, like 0.2.
   take over a `tools/call`, running it in a session that outlives the request.
 - `kt-mcpx-testing`: `ModernTestClient.getTask`, `updateTask`, `cancelTask` and `awaitTask`, `Mcp-Name`
   for task requests, and contract checks of the Tasks negotiation when `server/discover` advertises it.
+- `kt-mcpx-testing`: `CapturedTraffic.CLAUDE_CODE_2_1_333_MODERN`, Claude Code 2.1.333 against the
+  fixture server with Tasks installed. It opens a `subscriptions/listen` stream after `server/discover`,
+  and declares the Tasks extension on every request except `tools/call`, so it never gets a task.
 - Every published module has a CycloneDX SBOM of its runtime dependencies, on Maven Central as the
   `-cyclonedx.json` artifact (signed and provenance-attested like the jar) and attached to the GitHub
   release.

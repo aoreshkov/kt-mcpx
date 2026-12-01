@@ -1,6 +1,7 @@
 package app.oreshkov.ktmcpx.ktor
 
 import app.oreshkov.ktmcpx.ModernBridge
+import app.oreshkov.ktmcpx.fixture.fixtureBridge
 import app.oreshkov.ktmcpx.fixture.fixtureServer
 import app.oreshkov.ktmcpx.testing.CapturedExchange
 import app.oreshkov.ktmcpx.testing.CapturedTraffic
@@ -15,16 +16,21 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 /**
- * Replays what Claude Code 2.1.331 sent kt-mcp (a stateless SDK route on `/w/sample/mcp`) against the
- * same route with `dualEra` added: the shape a stateless adopter gets.
+ * Replays what Claude Code sent (2.1.331 to kt-mcp, a stateless SDK route on `/w/sample/mcp`; 2.1.333 to
+ * the fixture server) against that route with `dualEra` added: the shape a stateless adopter gets.
  */
 class CapturedTrafficTest {
     private val skippedHeaders = setOf("host", "content-length", "connection", "accept-encoding", "transfer-encoding")
@@ -76,6 +82,40 @@ class CapturedTrafficTest {
             val actual = Json.parseToJsonElement(body).jsonObject
             assertEquals(expected["id"], actual["id"])
             assertEquals(expected["result"]!!.jsonObject.keys, actual["result"]!!.jsonObject.keys, body)
+        }
+    }
+
+    @Test
+    fun `Claude Code 2_1_333 gets no tasks, because it declares the extension on every request but tools call`() = testApplication {
+        val server = fixtureServer()
+        val bridge = fixtureBridge(server)
+        application {
+            mcpStatelessStreamableHttp(path = "/w/sample/mcp") { server }
+            routing { dualEra("/w/sample/mcp") { bridge } }
+        }
+        val traffic = CapturedTraffic.CLAUDE_CODE_2_1_333_MODERN.map { it.copyToPath("/w/sample/mcp") }
+        val listen = traffic.single { it.request.headers["mcp-method"] == "subscriptions/listen" }
+
+        coroutineScope {
+            val listening = async { replay(listen) }
+            for (exchange in traffic - listen) {
+                val (status, body) = replay(exchange)
+                assertEquals(exchange.response.status, status, "$exchange: $body")
+                val expected = exchange.response.body.jsonObject
+                val actual = Json.parseToJsonElement(body).jsonObject
+                assertEquals(expected["id"], actual["id"])
+                val expectedResult = expected["result"]?.jsonObject
+                if (expectedResult != null) {
+                    assertEquals(expectedResult.keys, actual["result"]!!.jsonObject.keys, body)
+                    assertEquals(expectedResult["resultType"], actual["result"]!!.jsonObject["resultType"], body)
+                } else {
+                    assertEquals(expected["error"]!!.jsonObject["code"], actual["error"]!!.jsonObject["code"], body)
+                }
+            }
+            bridge.close()
+            val (status, body) = withTimeout(5.seconds) { listening.await() }
+            assertEquals(200, status, body)
+            assertTrue("notifications/subscriptions/acknowledged" in body, body)
         }
     }
 

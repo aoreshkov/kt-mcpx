@@ -26,8 +26,9 @@ public class CapturedExchange(public val seq: Int, public val request: CapturedR
 
 /**
  * Real client traffic, recorded through a logging reverse proxy and scrubbed, for routing and
- * compatibility tests. The responses are from the server that was captured (kt-mcp before kt-mcpx), so
- * tests replay the requests and judge the answers themselves.
+ * compatibility tests. The responses are from the server that was captured (kt-mcp before kt-mcpx, or
+ * kt-mcpx's fixture server), so tests replay the requests and judge the answers themselves. A
+ * `text/event-stream` response body is the array of its events' JSON-RPC messages.
  */
 public object CapturedTraffic {
     /**
@@ -42,6 +43,16 @@ public object CapturedTraffic {
      * carries `progressToken` and `claudecode/toolUseId`, and no `extensions` in the client capabilities.
      */
     public val CLAUDE_CODE_2_1_331_MODERN: List<CapturedExchange> by lazy { load("claude-code-2.1.331/modern.json") }
+
+    /**
+     * Claude Code 2.1.333 with its default negotiation against kt-mcpx's fixture server with Tasks
+     * installed: `server/discover`, a `subscriptions/listen` stream for the three `list_changed`
+     * notifications, the three list requests and two `tools/call`. The `extensions` in its client
+     * capabilities (`io.modelcontextprotocol/tasks`) are on every request except `tools/call`, so
+     * `slow_compute` (task support optional) answers inline and `failing_job` (task support required)
+     * gets -32021.
+     */
+    public val CLAUDE_CODE_2_1_333_MODERN: List<CapturedExchange> by lazy { load("claude-code-2.1.333/modern.json") }
 
     /** Claude Code 2.1.331 with `MCP_PROTOCOL_NEGOTIATION=legacy`: the legacy handshake only. */
     public val CLAUDE_CODE_2_1_331_LEGACY: List<CapturedExchange> by lazy { load("claude-code-2.1.331/legacy.json") }
