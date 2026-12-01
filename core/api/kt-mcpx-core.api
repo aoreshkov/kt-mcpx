@@ -145,15 +145,19 @@ public final class app/oreshkov/ktmcpx/ModernReply$Response : app/oreshkov/ktmcp
 public abstract interface class app/oreshkov/ktmcpx/extension/BridgeExtension {
 	public fun close (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getId ()Ljava/lang/String;
+	public fun getListenFilters ()Ljava/util/Set;
 	public abstract fun getMethods ()Ljava/util/Map;
 	public fun getSettings ()Lkotlinx/serialization/json/JsonObject;
 	public abstract fun handle (Lapp/oreshkov/ktmcpx/extension/ExtensionRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun listen (Lapp/oreshkov/ktmcpx/extension/ExtensionRequest;Lapp/oreshkov/ktmcpx/extension/ListenStream;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun toolCall (Lapp/oreshkov/ktmcpx/extension/ExtensionRequest;Lio/modelcontextprotocol/kotlin/sdk/types/Tool;Lapp/oreshkov/ktmcpx/extension/Detach;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class app/oreshkov/ktmcpx/extension/BridgeExtension$DefaultImpls {
 	public static fun close (Lapp/oreshkov/ktmcpx/extension/BridgeExtension;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun getListenFilters (Lapp/oreshkov/ktmcpx/extension/BridgeExtension;)Ljava/util/Set;
 	public static fun getSettings (Lapp/oreshkov/ktmcpx/extension/BridgeExtension;)Lkotlinx/serialization/json/JsonObject;
+	public static fun listen (Lapp/oreshkov/ktmcpx/extension/BridgeExtension;Lapp/oreshkov/ktmcpx/extension/ExtensionRequest;Lapp/oreshkov/ktmcpx/extension/ListenStream;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun toolCall (Lapp/oreshkov/ktmcpx/extension/BridgeExtension;Lapp/oreshkov/ktmcpx/extension/ExtensionRequest;Lio/modelcontextprotocol/kotlin/sdk/types/Tool;Lapp/oreshkov/ktmcpx/extension/Detach;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -239,5 +243,10 @@ public final class app/oreshkov/ktmcpx/extension/ExtensionRequest {
 }
 
 public abstract interface annotation class app/oreshkov/ktmcpx/extension/KtMcpxExtensionApi : java/lang/annotation/Annotation {
+}
+
+public abstract interface class app/oreshkov/ktmcpx/extension/ListenStream {
+	public abstract fun invokeOnClose (Lkotlin/jvm/functions/Function0;)V
+	public abstract fun send (Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;)Z
 }
 

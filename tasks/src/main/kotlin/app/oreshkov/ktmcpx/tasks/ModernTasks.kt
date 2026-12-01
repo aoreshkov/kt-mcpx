@@ -22,7 +22,8 @@ import kotlin.time.Duration.Companion.seconds
  * one answers with a task that has already ended. If its handler asks the client something in that time,
  * the answer is MRTR's `input_required`, as without tasks. Otherwise the client gets a task
  * (`resultType: "task"`) and the handler runs on: `tasks/get` reports it, a question it asks waits
- * for `tasks/update`, and `tasks/cancel` cancels it.
+ * for `tasks/update`, and `tasks/cancel` cancels it. A `subscriptions/listen` stream that names the task in
+ * `notifications.taskIds` gets `notifications/tasks` with its state, then on every change until it ends.
  *
  * A client that doesn't declare the extension gets an `Optional` tool's plain result, and -32021 for a
  * `Required` one. Legacy clients are not affected.

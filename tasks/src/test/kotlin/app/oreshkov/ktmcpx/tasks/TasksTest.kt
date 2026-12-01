@@ -26,11 +26,13 @@ import io.modelcontextprotocol.kotlin.sdk.types.ToolExecution
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -257,6 +259,76 @@ class TasksTest {
     }
 
     @Test
+    fun `a listen stream with taskIds gets the task as it is, then each change until it ends`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("confirm").result.string("taskId")!!
+        val events = Channel<JsonObject>(Channel.UNLIMITED)
+        val listening = async { bridge.call("subscriptions/listen", taskIds(taskId, "no-such-task")) { events.send(it) } }
+
+        val ack = events.next()
+        assertEquals("notifications/subscriptions/acknowledged", ack.string("method"))
+        assertEquals(taskIds(taskId)["notifications"], ack.params["notifications"], "unknown ids are left out")
+
+        val statuses = mutableListOf<JsonObject>()
+        while (statuses.lastOrNull()?.string("status") != "completed") {
+            val notification = events.next()
+            assertEquals("notifications/tasks", notification.string("method"))
+            assertEquals(JsonPrimitive(1), notification.params["_meta"]!!.jsonObject[SUBSCRIPTION_ID])
+            val task = JsonObject(notification.params - "_meta")
+            assertEquals(taskId, task.string("taskId"))
+            assertFalse("resultType" in task, task.toString())
+            statuses += task
+            if (task.string("status") == "input_required") {
+                val key = task["inputRequests"]!!.jsonObject.keys.single()
+                bridge.call("tasks/update", update(taskId, key to accept("yes")))
+            }
+        }
+        assertEquals("working", statuses.first().string("status"), "the task as it was when the stream opened")
+        assertTrue(statuses.any { it.string("status") == "input_required" }, statuses.toString())
+        val get = bridge.call("tasks/get", task(taskId)).result
+        assertEquals(JsonObject(get - "resultType"), statuses.last(), "the same task tasks-get reports")
+
+        bridge.close()
+        assertEquals("complete", withTimeout(5.seconds) { listening.await() }.result.string("resultType"))
+        assertTrue(events.tryReceive().isFailure, "nothing after the task ended")
+    }
+
+    @Test
+    fun `a task that already ended is sent once`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("required_fast").result.string("taskId")!!
+        val events = Channel<JsonObject>(Channel.UNLIMITED)
+        val listening = async { bridge.call("subscriptions/listen", taskIds(taskId)) { events.send(it) } }
+
+        assertEquals("notifications/subscriptions/acknowledged", events.next().string("method"))
+        val ended = events.next()
+        assertEquals("completed", ended.params.string("status"))
+        assertEquals("fast", ended.params["result"]!!.jsonObject.text)
+        bridge.close()
+        withTimeout(5.seconds) { listening.await() }
+        assertTrue(events.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `taskIds needs the extension declared and a list of strings`() = runBlocking {
+        val bridge = bridge()
+        val undeclared = bridge.call("subscriptions/listen", taskIds("x"), capabilities = JsonObject(emptyMap()))
+        assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, undeclared.code)
+        val malformed = buildJsonObject { put("notifications", buildJsonObject { put("taskIds", "x") }) }
+        assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("subscriptions/listen", malformed).code)
+    }
+
+    @Test
+    fun `without the Tasks extension, taskIds is not acknowledged`() = runBlocking {
+        val bridge = ModernBridge(server())
+        val events = Channel<JsonObject>(Channel.UNLIMITED)
+        val listening = async { bridge.call("subscriptions/listen", taskIds("x")) { events.send(it) } }
+        assertEquals(JsonObject(emptyMap()), events.next().params["notifications"])
+        bridge.close()
+        withTimeout(5.seconds) { listening.await() }
+    }
+
+    @Test
     fun `closing the bridge cancels running tasks`() = runBlocking {
         val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
         val server = server().apply {
@@ -363,8 +435,12 @@ private fun headersFor(text: String): ModernHeaders {
     return ModernHeaders(method, name, ModernProtocol.VERSION)
 }
 
-private suspend fun ModernBridge.call(method: String, params: JsonObject = JsonObject(emptyMap()), capabilities: JsonObject = DECLARING) =
-    body(method, params, capabilities).let { handle(it, headersFor(it)).response }
+private suspend fun ModernBridge.call(
+    method: String,
+    params: JsonObject = JsonObject(emptyMap()),
+    capabilities: JsonObject = DECLARING,
+    onNotification: suspend (JsonObject) -> Unit = {},
+) = body(method, params, capabilities).let { handle(it, headersFor(it), onNotification).response }
 
 private suspend fun ModernBridge.tool(
     name: String,
@@ -398,6 +474,17 @@ private suspend fun ModernBridge.awaitStatus(
 }
 
 private fun task(taskId: String) = buildJsonObject { put("taskId", taskId) }
+
+private const val SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+
+/** `subscriptions/listen` params asking for the tasks [ids]. */
+private fun taskIds(vararg ids: String) = buildJsonObject {
+    put("notifications", buildJsonObject { put("taskIds", JsonArray(ids.map(::JsonPrimitive))) })
+}
+
+private suspend fun Channel<JsonObject>.next(): JsonObject = withTimeout(5.seconds) { receive() }
+
+private val JsonObject.params: JsonObject get() = this["params"]!!.jsonObject
 
 private fun update(taskId: String, vararg answers: Pair<String, JsonObject>) = buildJsonObject {
     put("taskId", taskId)

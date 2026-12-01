@@ -2,6 +2,7 @@ package app.oreshkov.ktmcpx.tasks.internal
 
 import app.oreshkov.ktmcpx.extension.DetachedCall
 import app.oreshkov.ktmcpx.extension.DetachedState
+import app.oreshkov.ktmcpx.extension.ListenStream
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -81,7 +82,7 @@ internal class TaskTable(
 
 /**
  * One task: a [call] still running (or `null` for a task created after its call ended, as [end]),
- * with the times the wire format reports.
+ * with the times the wire format reports, and the listen streams that watch it.
  */
 internal class TaskRecord(
     val id: String,
@@ -93,6 +94,7 @@ internal class TaskRecord(
 ) {
     private var observed: DetachedState = call?.state?.value ?: checkNotNull(end)
     private var lastUpdatedAt: Instant = createdAt
+    private val watchers = mutableSetOf<ListenStream>()
 
     /** Follows the call until it ends, so that `lastUpdatedAt` is the time of each change. */
     suspend fun follow(now: () -> Instant) {
@@ -104,15 +106,38 @@ internal class TaskRecord(
 
     fun isExpired(now: Instant): Boolean = !now.isBefore(createdAt.plusMillis(ttl.inWholeMilliseconds))
 
-    /** Notes the call's current state; [now] becomes `lastUpdatedAt` when it changed. */
+    /**
+     * Notes the call's current state; when it changed, [now] becomes `lastUpdatedAt` and every watcher
+     * gets `notifications/tasks`. Watchers are dropped once the task has ended.
+     */
     @Synchronized
     fun refresh(now: Instant): Pair<DetachedState, Instant> {
         val current = call?.state?.value ?: observed
         if (current !== observed) {
             observed = current
             lastUpdatedAt = now
+            if (watchers.isNotEmpty()) {
+                val params = status(observed, lastUpdatedAt)
+                watchers.removeAll { stream -> !stream.send(NOTIFICATION, params) }
+                if (observed is DetachedState.Ended) watchers.clear()
+            }
         }
         return observed to lastUpdatedAt
+    }
+
+    /**
+     * Sends [stream] the task as it is now, then a `notifications/tasks` on each change until the task
+     * ends or [unwatch].
+     */
+    @Synchronized
+    fun watch(stream: ListenStream, now: Instant) {
+        val (state, updated) = refresh(now)
+        if (stream.send(NOTIFICATION, status(state, updated)) && state !is DetachedState.Ended) watchers += stream
+    }
+
+    @Synchronized
+    fun unwatch(stream: ListenStream) {
+        watchers -= stream
     }
 
     /** Answers the held question [key]; `false` when no such question is waiting. */
@@ -136,13 +161,20 @@ internal class TaskRecord(
         val (state, updated) = refresh(now)
         return buildJsonObject {
             put("resultType", "complete")
-            taskFields(state, updated)
-            when (state) {
-                is DetachedState.Running -> if (state.inputRequests.isNotEmpty()) put("inputRequests", JsonObject(state.inputRequests))
-                is DetachedState.Completed -> put("result", state.result)
-                is DetachedState.Failed -> put("error", state.error)
-                DetachedState.Cancelled -> Unit
-            }
+            detailedFields(state, updated)
+        }
+    }
+
+    /** The `notifications/tasks` params: what `tasks/get` answers, without `resultType`. */
+    private fun status(state: DetachedState, updated: Instant): JsonObject = buildJsonObject { detailedFields(state, updated) }
+
+    private fun JsonObjectBuilder.detailedFields(state: DetachedState, updated: Instant) {
+        taskFields(state, updated)
+        when (state) {
+            is DetachedState.Running -> if (state.inputRequests.isNotEmpty()) put("inputRequests", JsonObject(state.inputRequests))
+            is DetachedState.Completed -> put("result", state.result)
+            is DetachedState.Failed -> put("error", state.error)
+            DetachedState.Cancelled -> Unit
         }
     }
 
@@ -160,5 +192,9 @@ internal class TaskRecord(
         is DetachedState.Completed -> "completed"
         is DetachedState.Failed -> "failed"
         DetachedState.Cancelled -> "cancelled"
+    }
+
+    private companion object {
+        const val NOTIFICATION = "notifications/tasks"
     }
 }

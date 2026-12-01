@@ -32,6 +32,8 @@ Analysis and plan documents live in `docs/`, which is private and git-ignored.
     `Mcp-Name` field), is advertised in discover, and is offered every `tools/call`; its `Detach` runs the
     call in `internal/DetachedSession.kt`, which behaves like a `SyntheticSession` until the window passes,
     then runs on in the bridge's `detachedScope` and holds later questions for `DetachedCall.answer`.
+    An extension's `listenFilters` (Tasks: `taskIds`) send a listen request to its `listen`, which adds
+    to the acknowledgement and feeds the stream through `ListenStream` (the hub's `Stream`).
   - `ktor/` (`:kt-mcpx-ktor`): `Route.dualEra(path) { bridge }`, with the header-only selector that routes
     modern POSTs (`ModernRequestSelector`) and lazy SSE.
   - `stdio/` (`:kt-mcpx-stdio`): `serveDualEraStdio(server, bridge) { legacySession -> }` in place of

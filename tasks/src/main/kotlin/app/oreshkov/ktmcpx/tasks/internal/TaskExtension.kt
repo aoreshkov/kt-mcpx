@@ -9,6 +9,7 @@ import app.oreshkov.ktmcpx.extension.DetachedState
 import app.oreshkov.ktmcpx.extension.ExtensionReply
 import app.oreshkov.ktmcpx.extension.ExtensionRequest
 import app.oreshkov.ktmcpx.extension.KtMcpxExtensionApi
+import app.oreshkov.ktmcpx.extension.ListenStream
 import app.oreshkov.ktmcpx.tasks.ModernTasks
 import app.oreshkov.ktmcpx.tasks.TasksConfig
 import io.modelcontextprotocol.kotlin.sdk.types.TaskSupport
@@ -20,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -31,7 +33,8 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * The Tasks extension (SEP-2663) on top of core's extension SPI: task-supporting `tools/call`s become
- * tasks, and `tasks/get`, `tasks/update` and `tasks/cancel` serve them from a [TaskTable].
+ * tasks, `tasks/get`, `tasks/update` and `tasks/cancel` serve them from a [TaskTable], and listen streams
+ * that ask for `taskIds` get `notifications/tasks`.
  */
 @OptIn(KtMcpxExtensionApi::class)
 internal class TaskExtension(
@@ -105,6 +108,29 @@ internal class TaskExtension(
         }
     }
 
+    override val listenFilters: Set<String> = setOf(TASK_IDS)
+
+    /**
+     * `notifications.taskIds` on `subscriptions/listen`: each known task is acknowledged, sent as it is
+     * now, and then on every change until it ends or the stream does. Unknown or expired ids are left out
+     * of the acknowledgement.
+     */
+    override suspend fun listen(request: ExtensionRequest, stream: ListenStream): ExtensionReply {
+        if (!request.declares(id)) return missingExtension()
+        val requested = (request.params["notifications"] as? JsonObject)?.get(TASK_IDS) as? JsonArray
+            ?: return invalidParams("notifications.$TASK_IDS must be an array of task ids")
+        val ids = requested.map { element ->
+            (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: return invalidParams("notifications.$TASK_IDS must be an array of task ids")
+        }
+        val watched = ids.distinct().mapNotNull(tasks::get)
+        if (watched.isEmpty()) return ExtensionReply.Result(JsonObject(emptyMap()))
+        val now = tasks.now()
+        watched.forEach { it.watch(stream, now) }
+        stream.invokeOnClose { watched.forEach { it.unwatch(stream) } }
+        return ExtensionReply.Result(buildJsonObject { put(TASK_IDS, JsonArray(watched.map { JsonPrimitive(it.id) })) })
+    }
+
     override suspend fun close() {
         tasks.clear()
         scope.cancel()
@@ -127,6 +153,7 @@ internal class TaskExtension(
         const val TASKS_UPDATE = "tasks/update"
         const val TASKS_CANCEL = "tasks/cancel"
         const val TASK_ID = "taskId"
+        const val TASK_IDS = "taskIds"
         const val INPUT_RESPONSES = "inputResponses"
         const val INPUT_REQUIRED = "input_required"
         const val SWEEPS_PER_TTL = 4
