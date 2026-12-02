@@ -9,7 +9,7 @@ cyclonedx = "3.6.1"
 # Build-time only, never a dependency of a published module: patched versions of libraries the build
 # tools bring in vulnerable versions (Dokka's Jackson, the Kotlin Gradle plugin's Bouncy Castle,
 # the CycloneDX plugin's Guava).
-jacksonBuild = "2.22.4"
+jacksonBuild = "2.23.0"
 bouncycastleBuild = "1.87"
 guavaBuild = "33.8.0-jre"
 
