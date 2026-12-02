@@ -24,6 +24,8 @@ import kotlin.time.Duration.Companion.seconds
  * (`resultType: "task"`) and the handler runs on: `tasks/get` reports it, a question it asks waits
  * for `tasks/update`, and `tasks/cancel` cancels it. A `subscriptions/listen` stream that names the task in
  * `notifications.taskIds` gets `notifications/tasks` with its state, then on every change until it ends.
+ * The handler's progress notifications become the task's `statusMessage`; the bridge gives the handler
+ * a progress token when the client sent none.
  *
  * A client that doesn't declare the extension gets an `Optional` tool's plain result, and -32021 for a
  * `Required` one. Legacy clients are not affected.
@@ -58,7 +60,10 @@ public class TasksConfig internal constructor() {
             field = value
         }
 
-    /** The polling interval suggested to clients (`pollIntervalMs`). */
+    /**
+     * The polling interval suggested to clients (`pollIntervalMs`). A listen stream gets a task's
+     * `statusMessage` change (its progress) at most once per interval.
+     */
     public var pollInterval: Duration = 1.seconds
         set(value) {
             require(value.isPositive() && value.isFinite()) { "The poll interval must be finite and positive: $value" }

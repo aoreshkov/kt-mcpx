@@ -16,6 +16,8 @@ import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequest
 import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestFormParams
 import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.ProgressNotification
+import io.modelcontextprotocol.kotlin.sdk.types.ProgressNotificationParams
 import io.modelcontextprotocol.kotlin.sdk.types.RequestMeta
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import io.modelcontextprotocol.kotlin.sdk.types.StringSchema
@@ -92,6 +94,48 @@ class TasksTest {
         assertEquals("slept 0.5", result.text)
         assertFalse("resultType" in result, result.toString())
         assertFalse("error" in done)
+        assertFalse("statusMessage" in created || "statusMessage" in done, "no progress, no status")
+    }
+
+    @Test
+    fun `a task's progress becomes its statusMessage`() = runBlocking {
+        val bridge = bridge()
+        val notifications = mutableListOf<JsonObject>()
+        // The client sends no progress token: the bridge's own one reaches the handler, and its progress
+        // stays off the request's stream.
+        val created = bridge.call(
+            "tools/call",
+            buildJsonObject { put("name", "progress") },
+            onNotification = { notifications += it },
+        ).result
+        assertEquals("task", created.string("resultType"))
+        assertEquals("0 of 3", created.string("statusMessage"), "progress from within the creation window")
+        assertTrue(notifications.isEmpty(), notifications.toString())
+
+        val taskId = created.string("taskId")!!
+        bridge.awaitStatus(taskId, "working") { it.string("statusMessage") == "1 of 3" }
+        bridge.awaitStatus(taskId, "working") { it.string("statusMessage") == "almost there" }
+        val done = bridge.awaitStatus(taskId, "completed")
+        assertFalse("statusMessage" in done, done.toString())
+        assertEquals("done", done["result"]!!.jsonObject.text)
+    }
+
+    @Test
+    fun `a listen stream gets at most one status change per poll interval, and the latest one last`(): Unit = runBlocking {
+        val bridge = bridge { pollInterval = 300.milliseconds }
+        val taskId = bridge.tool("chatty").result.string("taskId")!!
+        val events = Channel<JsonObject>(Channel.UNLIMITED)
+        val listening = async { bridge.call("subscriptions/listen", taskIds(taskId)) { events.send(it) } }
+        assertEquals("notifications/subscriptions/acknowledged", events.next().string("method"))
+
+        val tasks = mutableListOf<JsonObject>()
+        while (tasks.lastOrNull()?.string("status") != "completed") tasks += events.next().params
+        val statuses = tasks.dropLast(1).mapNotNull { it.string("statusMessage") }
+        assertTrue(statuses.size in 1..3, "20 progress reports in 200 ms, sent as: $statuses")
+        assertEquals("20 of 20", statuses.last(), "the held-back latest status is sent")
+
+        bridge.close()
+        withTimeout(5.seconds) { listening.await() }
     }
 
     @Test
@@ -138,6 +182,7 @@ class TasksTest {
         val crash = bridge.awaitStatus(bridge.tool("crashing").result.string("taskId")!!, "completed", "failed")
         assertEquals("failed", crash.string("status"))
         assertEquals(ModernErrorCodes.INTERNAL_ERROR, crash["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+        assertEquals(crash["error"]!!.jsonObject.string("message"), crash.string("statusMessage"))
         assertFalse("result" in crash)
     }
 
@@ -426,6 +471,30 @@ private fun server(): Server = Server(
         delay(300)
         text("Hello, $name")
     }
+    taskTool("progress", TaskSupport.Optional) { request ->
+        report(request, 0.0, 3.0)
+        delay(300)
+        report(request, 1.0, 3.0)
+        delay(300)
+        report(request, 2.0, 3.0, "almost there")
+        delay(300)
+        text("done")
+    }
+    taskTool("chatty", TaskSupport.Optional) { request ->
+        delay(200)
+        for (step in 1..20) {
+            report(request, step.toDouble(), 20.0)
+            delay(10)
+        }
+        delay(1000)
+        text("chatty")
+    }
+}
+
+/** Reports progress the way SDK handlers do: only when the request carries a progress token. */
+private suspend fun ClientConnection.report(request: CallToolRequest, progress: Double, total: Double?, message: String? = null) {
+    val token = request.params.meta?.progressToken ?: return
+    notification(ProgressNotification(ProgressNotificationParams(token, progress, total, message)))
 }
 
 private fun Server.taskTool(name: String, support: TaskSupport, handler: suspend ClientConnection.(CallToolRequest) -> CallToolResult) =

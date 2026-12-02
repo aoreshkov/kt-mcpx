@@ -3,9 +3,13 @@ package app.oreshkov.ktmcpx.tasks.internal
 import app.oreshkov.ktmcpx.extension.DetachedCall
 import app.oreshkov.ktmcpx.extension.DetachedState
 import app.oreshkov.ktmcpx.extension.ListenStream
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.security.SecureRandom
@@ -14,6 +18,8 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** The tasks of one bridge, by id, until they expire. */
 internal class TaskTable(
@@ -106,12 +112,28 @@ internal class TaskRecord(
     private var observed: DetachedState = call?.state?.value ?: checkNotNull(end)
     private var lastUpdatedAt: Instant = createdAt
     private val watchers = mutableSetOf<ListenStream>()
+    private var lastNotified: TimeMark? = null
+    private var statusPending = false
 
-    /** Follows the call until it ends, so that `lastUpdatedAt` is the time of each change. */
+    /**
+     * Follows the call until it ends, so that `lastUpdatedAt` is the time of each change, and sends a
+     * held-back status change once [pollInterval] allows.
+     */
     suspend fun follow(now: () -> Instant) {
-        call?.state?.first { state ->
-            refresh(now())
-            state is DetachedState.Ended
+        val call = call ?: return
+        coroutineScope {
+            val flusher = launch {
+                while (true) {
+                    delay(pollInterval)
+                    flush()
+                }
+            }
+            call.state.first { state ->
+                refresh(now())
+                flush()
+                state is DetachedState.Ended
+            }
+            flusher.cancel()
         }
     }
 
@@ -119,22 +141,40 @@ internal class TaskRecord(
 
     /**
      * Notes the call's current state; when it changed, [now] becomes `lastUpdatedAt` and every watcher
-     * gets `notifications/tasks`. Watchers are dropped once the task has ended.
+     * gets `notifications/tasks`. A change of the status message alone is held back for [flush], so a
+     * chatty handler sends at most one per [pollInterval]. Watchers are dropped once the task has ended.
      */
     @Synchronized
     fun refresh(now: Instant): Pair<DetachedState, Instant> {
         val current = call?.state?.value ?: observed
         if (current !== observed) {
+            val statusOnly = observed.sameQuestionsAs(current)
             observed = current
             lastUpdatedAt = now
-            if (watchers.isNotEmpty()) {
-                val params = status(observed, lastUpdatedAt)
-                watchers.removeAll { stream -> !stream.send(NOTIFICATION, params) }
-                if (observed is DetachedState.Ended) watchers.clear()
-            }
+            if (statusOnly) statusPending = true else notifyWatchers()
         }
         return observed to lastUpdatedAt
     }
+
+    /** Sends a held-back status change, if [pollInterval] has passed since the last notification. */
+    @Synchronized
+    fun flush() {
+        if (statusPending && lastNotified.let { it == null || it.elapsedNow() >= pollInterval }) notifyWatchers()
+    }
+
+    /** Called while synchronized. */
+    private fun notifyWatchers() {
+        statusPending = false
+        if (watchers.isEmpty()) return
+        lastNotified = TimeSource.Monotonic.markNow()
+        val params = status(observed, lastUpdatedAt)
+        watchers.removeAll { stream -> !stream.send(NOTIFICATION, params) }
+        if (observed is DetachedState.Ended) watchers.clear()
+    }
+
+    /** Whether this and [other] are both running with the same questions: only the status can differ. */
+    private fun DetachedState.sameQuestionsAs(other: DetachedState): Boolean =
+        this is DetachedState.Running && other is DetachedState.Running && inputRequests == other.inputRequests
 
     /**
      * Sends [stream] the task as it is now, then a `notifications/tasks` on each change until the task
@@ -194,8 +234,16 @@ internal class TaskRecord(
         put("status", statusOf(state))
         put("createdAt", createdAt.toString())
         put("lastUpdatedAt", updated.toString())
+        statusMessageOf(state)?.let { put("statusMessage", it) }
         put("ttlMs", ttl.inWholeMilliseconds)
         put("pollIntervalMs", pollInterval.inWholeMilliseconds)
+    }
+
+    /** A running call's latest progress, or a failed one's error message (SEP-2663 asks for one there). */
+    private fun statusMessageOf(state: DetachedState): String? = when (state) {
+        is DetachedState.Running -> state.statusMessage
+        is DetachedState.Failed -> (state.error["message"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        else -> null
     }
 
     private fun statusOf(state: DetachedState): String = when (state) {
