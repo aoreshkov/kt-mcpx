@@ -196,6 +196,9 @@ public class ModernBridge(
      * Handles one modern JSON-RPC message, given as the text the transport received.
      *
      * [headers] are the HTTP request's standard headers, or `null` on a transport without headers.
+     * [caller] identifies who sent the request (an authenticated user, say), or is `null` when the
+     * transport knows nothing about it. The bridge itself ignores it; installed extensions see it as
+     * [ExtensionRequest.caller].
      * [onNotification] receives the notifications that belong on this request's response stream
      * (progress, and log messages at or above the request's `_meta` log level), in order, before this
      * function returns. It is never called after that.
@@ -207,6 +210,7 @@ public class ModernBridge(
     public suspend fun handle(
         message: String,
         headers: ModernHeaders?,
+        caller: String? = null,
         onNotification: suspend (JsonObject) -> Unit = {},
     ): ModernReply = when (val validation = validate(message, headers, ::toolInputSchema, extensionNameFields)) {
         is Validation.Notification -> ModernReply.Accepted
@@ -219,13 +223,21 @@ public class ModernBridge(
                 overloaded(request)
             } else {
                 try {
-                    if (listening) listen(request, onNotification) else serve(request, onNotification)
+                    if (listening) listen(request, caller, onNotification) else serve(request, caller, onNotification)
                 } finally {
                     permits.release()
                 }
             }
         }
     }
+
+    /** The 0.2 signature, kept for binary compatibility. */
+    @Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+    public suspend fun handle(
+        message: String,
+        headers: ModernHeaders?,
+        onNotification: suspend (JsonObject) -> Unit = {},
+    ): ModernReply = handle(message, headers, null, onNotification)
 
     /** -32603 with HTTP 503: the spec defines no overload code, and the SDK answers its own session limit so. */
     private fun overloaded(request: ValidRequest): ModernReply.Response = ModernReply.Response(
@@ -249,14 +261,14 @@ public class ModernBridge(
      * until the client goes away (the call is cancelled) or [close] ends the stream with its result.
      * Installed extensions add the filter fields they own, and may refuse the request.
      */
-    private suspend fun listen(request: ValidRequest, onNotification: suspend (JsonObject) -> Unit): ModernReply {
+    private suspend fun listen(request: ValidRequest, caller: String?, onNotification: suspend (JsonObject) -> Unit): ModernReply {
         val notifications = request.params["notifications"] as JsonObject
         val requested = checkNotNull(SubscriptionFilter.parse(notifications)) { "validated" }
         val listeners = extensions.filter { extension -> extension.listenFilters.any { it in notifications } }
         return subscriptions.listen(requested, request.id) opened@{ stream ->
             var honored = stream.filter.toJson()
             for (extension in listeners) {
-                when (val reply = extension.listen(extensionRequest(request), stream)) {
+                when (val reply = extension.listen(extensionRequest(request, caller), stream)) {
                     is ExtensionReply.Error -> return@opened response(rpcError(request.id, reply.code, reply.message, reply.data))
                     is ExtensionReply.Result -> honored = JsonObject(honored + reply.result.filterKeys { it in extension.listenFilters })
                 }
@@ -276,7 +288,7 @@ public class ModernBridge(
         }
     }
 
-    private suspend fun serve(request: ValidRequest, onNotification: suspend (JsonObject) -> Unit): ModernReply {
+    private suspend fun serve(request: ValidRequest, caller: String?, onNotification: suspend (JsonObject) -> Unit): ModernReply {
         val round = when (val known = knownAnswers(request)) {
             is RequestStateCodec.Opened.Rejected -> return response(rpcError(request.id, ModernErrorCodes.INVALID_PARAMS, known.message))
             is RequestStateCodec.Opened.Ok -> InputRound(known.answers)
@@ -287,7 +299,7 @@ public class ModernBridge(
         }
         return try {
             withTimeout(config.requestTimeout) {
-                served(request, extensionReply(request, round, relay)) ?: forward(request, round, relay)
+                served(request, extensionReply(request, caller, round, relay)) ?: forward(request, round, relay)
             }
         } catch (e: TimeoutCancellationException) {
             response(rpcError(request.id, ModernErrorCodes.INTERNAL_ERROR, "The request did not finish within ${config.requestTimeout}"))
@@ -317,21 +329,26 @@ public class ModernBridge(
      * What an installed extension answers: a request for one of its methods, or a `tools/call` it takes
      * over. `null` when none does.
      */
-    private suspend fun extensionReply(request: ValidRequest, round: InputRound, relay: suspend (JsonObject) -> Unit): ExtensionReply? {
-        extensionByMethod[request.method]?.let { return it.handle(extensionRequest(request)) }
+    private suspend fun extensionReply(
+        request: ValidRequest,
+        caller: String?,
+        round: InputRound,
+        relay: suspend (JsonObject) -> Unit,
+    ): ExtensionReply? {
+        extensionByMethod[request.method]?.let { return it.handle(extensionRequest(request, caller)) }
         if (request.method != "tools/call" || extensions.isEmpty()) return null
         val tool = request.params.string("name")?.let { server.tools[it]?.tool }
         val detach = DetachOnce(request, round, relay)
         for (extension in extensions) {
-            val reply = extension.toolCall(extensionRequest(request), tool, detach)
+            val reply = extension.toolCall(extensionRequest(request, caller), tool, detach)
             if (reply != null) return reply
             check(!detach.started) { "The extension ${extension.id} started the call but returned no reply" }
         }
         return null
     }
 
-    private fun extensionRequest(request: ValidRequest) =
-        ExtensionRequest(request.method, request.params.without("_meta"), request.meta.clientCapabilities)
+    private fun extensionRequest(request: ValidRequest, caller: String?) =
+        ExtensionRequest(request.method, request.params.without("_meta"), request.meta.clientCapabilities, caller)
 
     private fun served(request: ValidRequest, reply: ExtensionReply?): ModernReply? = when (reply) {
         null -> null

@@ -47,6 +47,19 @@ Everything else on the path, including a legacy `initialize`, GET streams and DE
 SDK route. Each modern request runs through a short-lived SDK session of your `Server`, so
 per-session handlers work. Nothing outlives the request, except a [task](#tasks).
 
+```kotlin
+dualEra(
+    "/mcp",
+    keepAlive = 30.seconds,                                 // the default; Duration.INFINITE turns it off
+    caller = { call.principal<UserIdPrincipal>()?.name },  // who sent the request, if you authenticate
+) { bridge }
+```
+
+An SSE answer that has sent nothing for `keepAlive` gets a `: keep-alive` comment line, so an idle
+`subscriptions/listen` stream or a long call outlives client and proxy idle timeouts (Node's fetch
+gives up after 5 minutes, many proxies after 60 seconds). `caller` names who sent each request, for
+installed extensions to use (`ExtensionRequest.caller`); without it, every request's caller is `null`.
+
 On stdio, `serveDualEraStdio` replaces `StdioServerTransport`:
 
 ```kotlin
@@ -81,8 +94,9 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
   `resources/read`, produces `resultType: "input_required"` (MRTR, see below). During any other method
   the question is refused to the handler with -32601.
 - Progress for the request's token, and log messages at or above the request's `_meta` log level, go
-  on the response stream. On HTTP the answer switches to SSE when the first one arrives. On stdio they
-  are written as lines before the response. Other notifications are dropped.
+  on the response stream. On HTTP the answer switches to SSE when the first one arrives, or when the
+  result takes longer than `keepAlive` (then the stream carries keep-alives until it ends). On stdio
+  they are written as lines before the response. Other notifications are dropped.
 - A log message reaches a request's stream only when that request's handler sent it, as 2026-07-28
   requires. Logs from child coroutines and `withContext` blocks count. Logs from work handed to
   another scope (a worker pool, a channel to a logging coroutine) are dropped. To keep those, send them
@@ -239,7 +253,9 @@ your server.
 
 Each kt-mcpx minor version is built against exactly one SDK minor version: bump both together. Several
 kt-mcpx minors can share one SDK minor. A patch release may add API, but never removes or changes it.
-The artifacts are JVM 17 bytecode and need Kotlin 2.2 or newer.
+The artifacts are JVM 17 bytecode and need Kotlin 2.2 or newer. Ktor, kotlinx-coroutines and
+kotlinx-serialization are built against the versions the SDK brings, so kt-mcpx never raises them above
+what the SDK already needs.
 
 ## Conformance
 

@@ -65,8 +65,9 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * When [input] ends, modern requests still running are cancelled and the SDK session is closed, as the
  * SDK transport does at EOF. [bridge] is closed too, which stops the tasks of an installed Tasks
- * extension: on stdio the bridge serves this one client. A failure to write to [output] ends the
- * function with that exception.
+ * extension: on stdio the bridge serves this one client. For the same reason modern requests reach the
+ * bridge with no `caller`: the process's only client is the caller. A failure to write to [output] ends
+ * the function with that exception.
  */
 public suspend fun serveDualEraStdio(
     server: Server,
