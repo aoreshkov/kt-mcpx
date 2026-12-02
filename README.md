@@ -59,6 +59,7 @@ An SSE answer that has sent nothing for `keepAlive` gets a `: keep-alive` commen
 `subscriptions/listen` stream or a long call outlives client and proxy idle timeouts (Node's fetch
 gives up after 5 minutes, many proxies after 60 seconds). `caller` names who sent each request, for
 installed extensions to use (`ExtensionRequest.caller`); without it, every request's caller is `null`.
+[Tasks](#tasks) are bound to it, so a server with several authenticated users should pass it.
 
 On stdio, `serveDualEraStdio` replaces `StdioServerTransport`:
 
@@ -167,15 +168,19 @@ val bridge = ModernBridge(server) {
   tool `Required` only if no such client needs it.
 - Tasks live in memory for `ttl` (default 1 h) after they are created; a task still running then is
   cancelled. At most `maxTasks` (default 1000) exist at once. Behind a load balancer, task requests must
-  reach the instance that created the task. The task id is the only credential, so it is 128 random
-  bits.
+  reach the instance that created the task. Task ids are 128 random bits.
+- A task belongs to the caller that created it (`dualEra(caller = …)`). `tasks/get`, `tasks/update`,
+  `tasks/cancel` and `notifications.taskIds` treat another caller's task exactly like one that doesn't
+  exist. Without `caller` (and always on stdio), every caller is `null`, so the task id is the only
+  credential: anyone who has it can read the result, answer the task's questions or cancel it. A server
+  with several authenticated users must pass `caller`.
 - A task's SDK session stays open, and in `server.sessions`, until the task ends. `bridge.close()`
   cancels the tasks still running, and `serveDualEraStdio` closes the bridge when stdin ends.
 - A `subscriptions/listen` stream with `notifications.taskIds` gets `notifications/tasks` for each of
   those tasks: the task as it is when the stream opens, then again on each change until it ends, each
-  time what `tasks/get` would answer. The acknowledgement lists only the ids it found, and the request
-  needs the extension declared (else -32021). Clients that don't listen poll `tasks/get` at the task's
-  `pollIntervalMs`.
+  time what `tasks/get` would answer. The acknowledgement lists only the ids it found for the caller,
+  and the request needs the extension declared (else -32021). Clients that don't listen poll
+  `tasks/get` at the task's `pollIntervalMs`.
 
 ## Adopting kt-mcpx
 
