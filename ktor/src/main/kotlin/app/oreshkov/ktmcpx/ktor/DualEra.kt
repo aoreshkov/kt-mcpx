@@ -31,14 +31,20 @@ import io.ktor.utils.io.readBuffer
 import io.ktor.utils.io.writeStringUtf8
 import io.modelcontextprotocol.kotlin.sdk.types.Method
 import io.modelcontextprotocol.kotlin.sdk.types.SUPPORTED_PROTOCOL_VERSIONS
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.io.readByteArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** The request body limit of [dualEra], the same as the SDK's routes use. */
 public const val DEFAULT_MAX_REQUEST_BODY_SIZE: Long = 4L * 1024 * 1024
@@ -54,18 +60,33 @@ public const val DEFAULT_MAX_REQUEST_BODY_SIZE: Long = 4L * 1024 * 1024
  * shared `route(path)` node, which covers this route too. For a path with no SDK route, install
  * `DnsRebindingProtection` on `route(path)` yourself.
  *
- * The answer is JSON, unless a notification for the request (progress, a log message) arrives before
- * the result and the client accepts `text/event-stream`: then the response switches to an SSE stream
- * that ends with the result. `subscriptions/listen` is always an SSE stream, open until the client
- * disconnects or [ModernBridge.close] ends it; a client that does not accept SSE gets 406 for it.
+ * The answer is JSON, unless the client accepts `text/event-stream` and either a notification for the
+ * request (progress, a log message) arrives before the result or the result takes longer than
+ * [keepAlive]: then the response switches to an SSE stream that ends with the result.
+ * `subscriptions/listen` is always an SSE stream, open until the client disconnects or
+ * [ModernBridge.close] ends it; a client that does not accept SSE gets 406 for it.
+ *
+ * An SSE stream that has sent nothing for [keepAlive] gets a `: keep-alive` comment line, so a listen
+ * stream that stays quiet, or a long call, is not cut by a client or proxy idle timeout (Node's fetch
+ * gives up after 5 minutes, many proxies after 60 seconds). Clients ignore comment lines.
+ * [Duration.INFINITE] turns this off, and with it the switch to SSE for a slow result.
+ *
+ * [caller] names who sent the request, for example `{ call.principal<UserIdPrincipal>()?.name }`
+ * under Ktor authentication, and reaches the bridge as [ModernBridge.handle]'s `caller`, for installed
+ * extensions to use. Without it, every request has a `null` caller.
  */
 public fun Route.dualEra(
     path: String,
     maxRequestBodySize: Long = DEFAULT_MAX_REQUEST_BODY_SIZE,
+    keepAlive: Duration = DEFAULT_KEEP_ALIVE,
+    caller: suspend RoutingContext.() -> String? = { null },
     bridge: suspend RoutingContext.() -> ModernBridge,
-): Route = route(path) {
-    createChild(ModernRequestSelector).post {
-        serveModern(bridge(), maxRequestBodySize)
+): Route {
+    require(keepAlive.isPositive()) { "keepAlive must be positive, got $keepAlive" }
+    return route(path) {
+        createChild(ModernRequestSelector).post {
+            serveModern(bridge(), maxRequestBodySize, keepAlive, caller())
+        }
     }
 }
 
@@ -73,10 +94,33 @@ public fun Route.dualEra(
 public fun Application.dualEra(
     path: String = "/mcp",
     maxRequestBodySize: Long = DEFAULT_MAX_REQUEST_BODY_SIZE,
+    keepAlive: Duration = DEFAULT_KEEP_ALIVE,
+    caller: suspend RoutingContext.() -> String? = { null },
     bridge: suspend RoutingContext.() -> ModernBridge,
 ) {
-    routing { dualEra(path, maxRequestBodySize, bridge) }
+    routing { dualEra(path, maxRequestBodySize, keepAlive, caller, bridge) }
 }
+
+/** The 0.2 signature, kept for binary compatibility. */
+@Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+public fun Route.dualEra(
+    path: String,
+    maxRequestBodySize: Long = DEFAULT_MAX_REQUEST_BODY_SIZE,
+    bridge: suspend RoutingContext.() -> ModernBridge,
+): Route = dualEra(path, maxRequestBodySize, DEFAULT_KEEP_ALIVE, { null }, bridge)
+
+/** The 0.2 signature, kept for binary compatibility. */
+@Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+public fun Application.dualEra(
+    path: String = "/mcp",
+    maxRequestBodySize: Long = DEFAULT_MAX_REQUEST_BODY_SIZE,
+    bridge: suspend RoutingContext.() -> ModernBridge,
+) {
+    dualEra(path, maxRequestBodySize, DEFAULT_KEEP_ALIVE, { null }, bridge)
+}
+
+/** The keep-alive period of [dualEra]'s SSE streams, the same as Ktor's SSE heartbeat default. */
+public val DEFAULT_KEEP_ALIVE: Duration = 30.seconds
 
 /**
  * Matches a modern request from headers alone, first rule that applies:
@@ -117,7 +161,7 @@ internal object ModernRequestSelector : RouteSelector() {
     private const val MCP_SESSION_ID_HEADER = "Mcp-Session-Id"
 }
 
-private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestBodySize: Long) {
+private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestBodySize: Long, keepAlive: Duration, caller: String?) {
     val body = readBody(maxRequestBodySize) ?: run {
         call.respondText(
             tooLarge(maxRequestBodySize).toString(),
@@ -138,7 +182,7 @@ private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestB
             call.respondText(notAcceptable().toString(), ContentType.Application.Json, HttpStatusCode.NotAcceptable)
             return
         }
-        respond(bridge.handle(body, headers))
+        respond(bridge.handle(body, headers, caller))
         return
     }
     coroutineScope {
@@ -146,26 +190,57 @@ private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestB
         val events = Channel<JsonObject>(Channel.UNLIMITED)
         val reply = async {
             try {
-                bridge.handle(body, headers) { events.trySend(it) }
+                bridge.handle(body, headers, caller) { events.trySend(it) }
             } finally {
                 events.close()
             }
         }
-        val first = events.receiveCatching().getOrNull()
-        if (first == null) {
+        val first = events.next(keepAlive)
+        if (first == Next.Done) {
             respond(reply.await())
             return@coroutineScope
         }
         call.response.header(HttpHeaders.CacheControl, "no-cache")
         call.response.header("X-Accel-Buffering", "no")
         call.respondBytesWriter(ContentType.Text.EventStream, HttpStatusCode.OK) {
-            writeEvent(first)
-            for (event in events) writeEvent(event)
+            // This block is the stream's only writer, so keep-alives never interleave with an event.
+            var next = first
+            while (next != Next.Done) {
+                when (next) {
+                    is Next.Event -> writeEvent(next.message)
+                    Next.Idle -> writeKeepAlive()
+                    Next.Done -> Unit
+                }
+                next = events.next(keepAlive)
+            }
             when (val answer = reply.await()) {
                 is ModernReply.Response -> writeEvent(answer.message)
                 ModernReply.Accepted -> Unit
             }
         }
+    }
+}
+
+/** What a response stream does next: send an event, send a keep-alive, or end. */
+private sealed interface Next {
+    class Event(val message: JsonObject) : Next
+
+    data object Idle : Next
+
+    data object Done : Next
+}
+
+/**
+ * The next event, [Next.Idle] when none arrives within [keepAlive], or [Next.Done] once the channel is
+ * closed and empty. A `select` timeout, unlike `withTimeoutOrNull` around a receive, never drops an
+ * event that arrives just as the timeout fires.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+private suspend fun ReceiveChannel<JsonObject>.next(keepAlive: Duration): Next {
+    if (keepAlive.isInfinite()) return receiveCatching().getOrNull()?.let(Next::Event) ?: Next.Done
+    return select {
+        onReceiveCatching { result -> result.getOrNull()?.let(Next::Event) ?: Next.Done }
+        onTimeout(keepAlive) { Next.Idle }
     }
 }
 
@@ -185,6 +260,11 @@ private suspend fun ByteWriteChannel.writeEvent(message: JsonObject) {
     flush()
 }
 
+private suspend fun ByteWriteChannel.writeKeepAlive() {
+    writeStringUtf8(": keep-alive\n\n")
+    flush()
+}
+
 private fun RoutingContext.acceptsEventStream(): Boolean =
     call.request.header(HttpHeaders.Accept)?.split(',')?.any { it.substringBefore(';').trim() == "text/event-stream" } == true
 
@@ -201,7 +281,8 @@ private fun paramHeaders(headers: Headers): Map<String, String> = buildMap {
 private suspend fun RoutingContext.readBody(limit: Long): String? {
     val declared = call.request.contentLength()
     if (declared != null && declared > limit) return null
-    val bytes = call.receiveChannel().readBuffer(limit + 1).readByteArray()
+    // Ktor 3.5 (what the SDK brings) reads at most an Int; a ByteArray can't hold more anyway.
+    val bytes = call.receiveChannel().readBuffer((limit + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).readByteArray()
     return if (bytes.size > limit) null else bytes.decodeToString()
 }
 

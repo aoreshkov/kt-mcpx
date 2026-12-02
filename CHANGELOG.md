@@ -32,6 +32,12 @@ Built against Kotlin SDK 0.16, like 0.2.
 - `kt-mcpx-testing`: `CapturedTraffic.CLAUDE_CODE_2_1_333_MODERN`, Claude Code 2.1.333 against the
   fixture server with Tasks installed. It opens a `subscriptions/listen` stream after `server/discover`,
   and declares the Tasks extension on every request except `tools/call`, so it never gets a task.
+- `kt-mcpx-ktor`: `dualEra(keepAlive = …)` (default 30 s). An SSE answer that has sent nothing for that
+  long gets a `: keep-alive` comment line, so an idle `subscriptions/listen` stream or a long call is not
+  cut by a client or proxy idle timeout. `Duration.INFINITE` turns it off.
+- `kt-mcpx-ktor`: `dualEra(caller = { … })`, which names who sent each request (for example the
+  authenticated principal), and `kt-mcpx-core`: `ModernBridge.handle(caller = …)` and
+  `ExtensionRequest.caller`, which carry it to installed extensions. Stdio passes no caller.
 - Every published module has a CycloneDX SBOM of its runtime dependencies, on Maven Central as the
   `-cyclonedx.json` artifact (signed and provenance-attested like the jar) and attached to the GitHub
   release.
@@ -43,6 +49,15 @@ Built against Kotlin SDK 0.16, like 0.2.
 - `kt-mcpx-core`: `ModernBridge.close()` also closes installed extensions and stops the calls they keep
   running.
 - `kt-mcpx-stdio`: `serveDualEraStdio` closes the bridge when stdin ends.
+- `kt-mcpx-ktor`: when the client accepts SSE, a result that takes longer than `keepAlive` switches the
+  answer to an SSE stream that carries keep-alives until the result. Before, it stayed JSON with no
+  bytes sent until the end.
+- `kt-mcpx-core`: `ModernBridge.handle` takes `caller` before `onNotification`. A call that passes
+  `onNotification` as a trailing lambda or by name is unchanged; one that passes it as the third
+  positional argument must name it. Compiled 0.2 code still links.
+- `kt-mcpx-core` and `kt-mcpx-ktor` now depend on the versions the SDK brings, kotlinx-serialization
+  1.11.0 and Ktor 3.5.2, instead of 1.13.0 and 3.6.1, so they no longer raise an adopter's versions above
+  the SDK's.
 
 ## [0.2.0] - 2026-11-27
 

@@ -440,7 +440,7 @@ private suspend fun ModernBridge.call(
     params: JsonObject = JsonObject(emptyMap()),
     capabilities: JsonObject = DECLARING,
     onNotification: suspend (JsonObject) -> Unit = {},
-) = body(method, params, capabilities).let { handle(it, headersFor(it), onNotification).response }
+) = body(method, params, capabilities).let { handle(it, headersFor(it), onNotification = onNotification).response }
 
 private suspend fun ModernBridge.tool(
     name: String,

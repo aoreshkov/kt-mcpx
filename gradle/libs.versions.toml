@@ -15,9 +15,12 @@ guavaBuild = "33.8.0-jre"
 
 # Each library minor version is built against exactly one SDK minor version (README matrix).
 mcpKotlinSdk = "0.16.0"
-ktor = "3.6.1"
+# Ktor, coroutines and serialization: what kotlin-sdk-server 0.16.0 brings. kt-mcpx-core and
+# kt-mcpx-ktor expose them as api, so a newer version here would raise every adopter's floor above the
+# SDK's.
+ktor = "3.5.2"
 kotlinxCoroutines = "1.11.0"
-kotlinxSerialization = "1.13.0"
+kotlinxSerialization = "1.11.0"
 # What kotlin-sdk-core 0.16.0 brings; declared because kt-mcpx-stdio takes its Source and Sink.
 kotlinxIo = "0.9.1"
 # What kotlin-sdk-core 0.16.0 brings; the fixture server silences its stdout banner in --stdio mode.

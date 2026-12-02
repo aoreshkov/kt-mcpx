@@ -74,6 +74,11 @@ public class ExtensionRequest internal constructor(
     public val params: JsonObject,
     /** The client capabilities the request declared in `_meta`. */
     public val clientCapabilities: JsonObject,
+    /**
+     * Who sent the request, as the transport identified them (`ModernBridge.handle`'s `caller`), or
+     * `null` when it did not. Requests with the same non-null value come from the same caller.
+     */
+    public val caller: String?,
 ) {
     /** Whether the request declared [extensionId] under `clientCapabilities.extensions`. */
     public fun declares(extensionId: String): Boolean =
