@@ -73,7 +73,8 @@ public const val DEFAULT_MAX_REQUEST_BODY_SIZE: Long = 4L * 1024 * 1024
  *
  * [caller] names who sent the request, for example `{ call.principal<UserIdPrincipal>()?.name }`
  * under Ktor authentication, and reaches the bridge as [ModernBridge.handle]'s `caller`, for installed
- * extensions to use. Without it, every request has a `null` caller.
+ * extensions to use: the Tasks extension binds each task to it. Without it, every request has a `null`
+ * caller.
  */
 public fun Route.dualEra(
     path: String,
