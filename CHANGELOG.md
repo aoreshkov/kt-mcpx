@@ -38,6 +38,9 @@ Built against Kotlin SDK 0.16, like 0.2.
 - `kt-mcpx-ktor`: `dualEra(caller = { … })`, which names who sent each request (for example the
   authenticated principal), and `kt-mcpx-core`: `ModernBridge.handle(caller = …)` and
   `ExtensionRequest.caller`, which carry it to installed extensions. Stdio passes no caller.
+- `kt-mcpx-tasks`: a task belongs to the caller that created it. `tasks/get`, `tasks/update`,
+  `tasks/cancel` and `notifications.taskIds` answer another caller's task exactly like an unknown one.
+  Without a caller, the task id is still the only credential.
 - Every published module has a CycloneDX SBOM of its runtime dependencies, on Maven Central as the
   `-cyclonedx.json` artifact (signed and provenance-attested like the jar) and attached to the GitHub
   release.

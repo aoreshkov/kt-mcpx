@@ -29,6 +29,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -329,6 +330,48 @@ class TasksTest {
     }
 
     @Test
+    fun `another caller's task answers exactly like an unknown one`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("confirm", caller = "alice").result.string("taskId")!!
+        val key = bridge.awaitStatus(taskId, "input_required", caller = "alice")["inputRequests"]!!.jsonObject.keys.single()
+
+        for (caller in listOf("bob", null)) {
+            for (params in listOf(task(taskId), update(taskId, key to accept("not yours")))) {
+                for (method in listOf("tasks/get", "tasks/update", "tasks/cancel")) {
+                    val foreign = bridge.call(method, params, caller = caller).message.toString()
+                    val unknownParams = JsonObject(params + ("taskId" to JsonPrimitive(UNKNOWN_ID)))
+                    val unknown = bridge.call(method, unknownParams, caller = caller).message.toString()
+                    assertEquals(unknown.replace(UNKNOWN_ID, taskId), foreign, "$method as $caller")
+                }
+            }
+        }
+
+        // Neither the answer nor the cancel reached it.
+        val untouched = bridge.call("tasks/get", task(taskId), caller = "alice").result
+        assertEquals("input_required", untouched.string("status"))
+        assertEquals(setOf(key), untouched["inputRequests"]!!.jsonObject.keys)
+
+        val foreignAck = bridge.listenAck(taskIds(taskId), caller = "bob")
+        assertEquals(bridge.listenAck(taskIds(UNKNOWN_ID), caller = "bob"), foreignAck)
+        assertEquals(JsonObject(emptyMap()), foreignAck)
+        assertEquals(taskIds(taskId)["notifications"], bridge.listenAck(taskIds(taskId), caller = "alice"))
+
+        bridge.call("tasks/update", update(taskId, key to accept("mine")), caller = "alice")
+        assertEquals("confirmed: mine", bridge.awaitStatus(taskId, "completed", caller = "alice")["result"]!!.jsonObject.text)
+        bridge.close()
+    }
+
+    @Test
+    fun `a task created without a caller is visible only without one`() = runBlocking {
+        val bridge = bridge()
+        val taskId = bridge.tool("required_fast").result.string("taskId")!!
+        assertEquals("completed", bridge.call("tasks/get", task(taskId)).result.string("status"))
+        assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(taskId), caller = "alice").code)
+        assertEquals(taskIds(taskId)["notifications"], bridge.listenAck(taskIds(taskId)))
+        bridge.close()
+    }
+
+    @Test
     fun `closing the bridge cancels running tasks`() = runBlocking {
         val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
         val server = server().apply {
@@ -439,14 +482,16 @@ private suspend fun ModernBridge.call(
     method: String,
     params: JsonObject = JsonObject(emptyMap()),
     capabilities: JsonObject = DECLARING,
+    caller: String? = null,
     onNotification: suspend (JsonObject) -> Unit = {},
-) = body(method, params, capabilities).let { handle(it, headersFor(it), onNotification = onNotification).response }
+) = body(method, params, capabilities).let { handle(it, headersFor(it), caller, onNotification).response }
 
 private suspend fun ModernBridge.tool(
     name: String,
     seconds: Double? = null,
     capabilities: JsonObject = DECLARING,
     extra: JsonObject = JsonObject(emptyMap()),
+    caller: String? = null,
 ) = call(
     "tools/call",
     JsonObject(
@@ -456,6 +501,7 @@ private suspend fun ModernBridge.tool(
         } + extra,
     ),
     capabilities,
+    caller,
 )
 
 /** Polls `tasks/get` until the task reaches one of [statuses] and passes [check]. */
@@ -463,12 +509,13 @@ private suspend fun ModernBridge.awaitStatus(
     taskId: String,
     vararg statuses: String,
     timeout: Duration = 5.seconds,
+    caller: String? = null,
     check: (JsonObject) -> Boolean = { true },
 ): JsonObject = withTimeout(timeout) {
-    var result = call("tasks/get", task(taskId)).result
+    var result = call("tasks/get", task(taskId), caller = caller).result
     while (result.string("status") !in statuses || !check(result)) {
         delay(20)
-        result = call("tasks/get", task(taskId)).result
+        result = call("tasks/get", task(taskId), caller = caller).result
     }
     result
 }
@@ -483,6 +530,18 @@ private fun taskIds(vararg ids: String) = buildJsonObject {
 }
 
 private suspend fun Channel<JsonObject>.next(): JsonObject = withTimeout(5.seconds) { receive() }
+
+private const val UNKNOWN_ID = "no-such-task"
+
+/** Opens a `subscriptions/listen` stream as [caller] and returns what its acknowledgement names, then closes it. */
+private suspend fun ModernBridge.listenAck(params: JsonObject, caller: String? = null): JsonElement? = coroutineScope {
+    val events = Channel<JsonObject>(Channel.UNLIMITED)
+    val listening = launch { call("subscriptions/listen", params, caller = caller) { events.send(it) } }
+    val ack = events.next()
+    listening.cancel()
+    assertEquals("notifications/subscriptions/acknowledged", ack.string("method"))
+    ack.params["notifications"]
+}
 
 private val JsonObject.params: JsonObject get() = this["params"]!!.jsonObject
 

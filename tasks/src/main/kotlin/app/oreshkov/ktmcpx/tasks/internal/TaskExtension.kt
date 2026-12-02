@@ -57,7 +57,8 @@ internal class TaskExtension(
         if (!request.declares(id)) return missingExtension()
         val taskId = (request.params[TASK_ID] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: return invalidParams("$TASK_ID must be a string")
-        val task = tasks.get(taskId) ?: return invalidParams("Unknown or expired task: $taskId")
+        // Another caller's task gets exactly this answer too (SEP-2663 names no error for a failed authorization check).
+        val task = tasks.get(taskId, request.caller) ?: return invalidParams("Unknown or expired task: $taskId")
         return when (request.method) {
             TASKS_GET -> ExtensionReply.Result(task.detailed(tasks.now()))
             TASKS_UPDATE -> update(task, request.params)
@@ -92,7 +93,7 @@ internal class TaskExtension(
         startSweeping()
         return when (val start = detach.start(config.creationWindow)) {
             is DetachedStart.Running -> {
-                val task = tasks.create(start.call)
+                val task = tasks.create(start.call, request.caller)
                 scope.launch { task.follow(tasks::now) }
                 ExtensionReply.Result(task.created(tasks.now()))
             }
@@ -102,7 +103,7 @@ internal class TaskExtension(
                     // An Optional tool that ended in time answers as usual; MRTR questions go out as they are.
                     !required || (reply is ExtensionReply.Result && reply.resultType == INPUT_REQUIRED) -> reply
                     // A Required tool always answers with a task, here one that has already ended.
-                    else -> ExtensionReply.Result(tasks.createEnded(endOf(reply)).created(tasks.now()))
+                    else -> ExtensionReply.Result(tasks.createEnded(endOf(reply), request.caller).created(tasks.now()))
                 }
             }
         }
@@ -112,8 +113,8 @@ internal class TaskExtension(
 
     /**
      * `notifications.taskIds` on `subscriptions/listen`: each known task is acknowledged, sent as it is
-     * now, and then on every change until it ends or the stream does. Unknown or expired ids are left out
-     * of the acknowledgement.
+     * now, and then on every change until it ends or the stream does. Unknown or expired ids, and those of
+     * another caller's tasks, are left out of the acknowledgement.
      */
     override suspend fun listen(request: ExtensionRequest, stream: ListenStream): ExtensionReply {
         if (!request.declares(id)) return missingExtension()
@@ -123,7 +124,7 @@ internal class TaskExtension(
             (element as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?: return invalidParams("notifications.$TASK_IDS must be an array of task ids")
         }
-        val watched = ids.distinct().mapNotNull(tasks::get)
+        val watched = ids.distinct().mapNotNull { tasks.get(it, request.caller) }
         if (watched.isEmpty()) return ExtensionReply.Result(JsonObject(emptyMap()))
         val now = tasks.now()
         watched.forEach { it.watch(stream, now) }

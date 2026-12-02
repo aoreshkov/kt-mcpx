@@ -29,7 +29,12 @@ import kotlin.time.Duration.Companion.seconds
  * `Required` one. Legacy clients are not affected.
  *
  * Tasks live in this process's memory: behind a load balancer, `tasks/get`, `tasks/update` and
- * `tasks/cancel` must reach the instance that created the task. The task id is the only credential, so it is long and random.
+ * `tasks/cancel` must reach the instance that created the task.
+ *
+ * A task belongs to the request's caller (`ModernBridge.handle`'s `caller`, which `dualEra(caller = ...)`
+ * supplies): to any other caller, its id answers exactly like an unknown one, in `tasks/get`,
+ * `tasks/update`, `tasks/cancel` and `notifications.taskIds`. Without a caller, the long random task id
+ * is the only credential, so a server with several authenticated users must pass one.
  */
 public fun ModernBridge.Config.installTasks(configure: TasksConfig.() -> Unit = {}) {
     install(TaskExtension(TasksConfig().apply(configure)))

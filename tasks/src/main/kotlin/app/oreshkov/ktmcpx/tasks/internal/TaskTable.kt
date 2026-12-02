@@ -31,11 +31,13 @@ internal class TaskTable(
         return tasks.size < maxTasks
     }
 
-    /** A task for a call that is still running. */
-    fun create(call: DetachedCall): TaskRecord = add { id, now -> TaskRecord(id, now, ttl, pollInterval, call, null) }
+    /** A task for a call that is still running, created by [owner] (the request's caller). */
+    fun create(call: DetachedCall, owner: String?): TaskRecord =
+        add { id, now -> TaskRecord(id, owner, now, ttl, pollInterval, call, null) }
 
-    /** A task that has already ended. */
-    fun createEnded(end: DetachedState.Ended): TaskRecord = add { id, now -> TaskRecord(id, now, ttl, pollInterval, null, end) }
+    /** A task that has already ended, created by [owner]. */
+    fun createEnded(end: DetachedState.Ended, owner: String?): TaskRecord =
+        add { id, now -> TaskRecord(id, owner, now, ttl, pollInterval, null, end) }
 
     private fun add(make: (String, Instant) -> TaskRecord): TaskRecord {
         while (true) {
@@ -44,12 +46,19 @@ internal class TaskTable(
         }
     }
 
-    /** The task [id], or `null` when there is none or it has expired. */
-    fun get(id: String): TaskRecord? {
+    /**
+     * The task [id] as [caller] may see it: `null` when there is none, it has expired, or another caller
+     * created it. A foreign task is indistinguishable from a missing one, so its id reveals nothing. The
+     * rule is plain equality: without callers (`null` on both sides) every task is visible, as before
+     * callers existed.
+     */
+    fun get(id: String, caller: String?): TaskRecord? {
         val record = tasks[id] ?: return null
-        if (!record.isExpired(now())) return record
-        expire(record)
-        return null
+        if (record.isExpired(now())) {
+            expire(record)
+            return null
+        }
+        return record.takeIf { it.owner == caller }
     }
 
     /** Drops every expired task, cancelling those still running. */
@@ -75,17 +84,19 @@ internal class TaskTable(
         val ID_ENCODER: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
         const val ID_BYTES = 16
 
-        /** 128 random bits: the id is the only credential a task request carries. */
+        /** 128 random bits: without a caller, the id is the only credential a task request carries. */
         fun newTaskId(): String = ID_ENCODER.encodeToString(ByteArray(ID_BYTES).also(RANDOM::nextBytes))
     }
 }
 
 /**
  * One task: a [call] still running (or `null` for a task created after its call ended, as [end]),
- * with the times the wire format reports, and the listen streams that watch it.
+ * the caller that created it ([owner], `null` when the transport names none), the times the wire format
+ * reports, and the listen streams that watch it.
  */
 internal class TaskRecord(
     val id: String,
+    val owner: String?,
     private val createdAt: Instant,
     private val ttl: Duration,
     private val pollInterval: Duration,
