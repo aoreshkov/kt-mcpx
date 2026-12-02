@@ -78,7 +78,7 @@ class BridgeSessionsTest {
     }
 
     @Test
-    fun `the listen stream's listener session is a kt-mcpx session`() = runBlocking {
+    fun `the listen stream's listener session is a kt-mcpx session`(): Unit = runBlocking {
         val server = testServer()
         val bridge = ModernBridge(server)
         val filter = buildJsonObject { put("notifications", buildJsonObject { put("toolsListChanged", true) }) }

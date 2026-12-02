@@ -51,7 +51,7 @@ class SdkContextContractTest {
     }
 
     @Test
-    fun `a handler's notification is sent in its coroutine, with its request id in the context`() = runBlocking {
+    fun `a handler's notification is sent in its coroutine, with its request id in the context`(): Unit = runBlocking {
         val server = testServer {
             addTool("log", "Logs once.") {
                 sendLoggingMessage(LoggingMessageNotification(LoggingMessageNotificationParams(LoggingLevel.Info, JsonPrimitive("x"))))

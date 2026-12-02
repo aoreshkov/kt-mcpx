@@ -79,7 +79,7 @@ class ConcurrencyLimitTest {
     }
 
     @Test
-    fun `listen streams have their own limit`() = runBlocking {
+    fun `listen streams have their own limit`(): Unit = runBlocking {
         val bridge = ModernBridge(server) {
             maxConcurrentRequests = 1
             maxListenStreams = 1

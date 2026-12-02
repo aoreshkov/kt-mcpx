@@ -320,7 +320,7 @@ class TasksTest {
     }
 
     @Test
-    fun `without the Tasks extension, taskIds is not acknowledged`() = runBlocking {
+    fun `without the Tasks extension, taskIds is not acknowledged`(): Unit = runBlocking {
         val bridge = ModernBridge(server())
         val events = Channel<JsonObject>(Channel.UNLIMITED)
         val listening = async { bridge.call("subscriptions/listen", taskIds("x")) { events.send(it) } }
