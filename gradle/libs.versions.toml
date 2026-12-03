@@ -12,6 +12,9 @@ cyclonedx = "3.6.1"
 jacksonBuild = "2.23.0"
 bouncycastleBuild = "1.87"
 guavaBuild = "33.8.0-jre"
+# Test-only, never a dependency of a published module: a patched version of the HTTP client Ktor's
+# test host brings in a vulnerable version. It brings a patched httpcore5 and httpcore5-h2 (5.4.4).
+httpclient5Test = "5.6.5"
 
 # Each library minor version is built against exactly one SDK minor version (README matrix).
 mcpKotlinSdk = "0.16.0"
@@ -36,6 +39,7 @@ jackson-bom = { module = "com.fasterxml.jackson:jackson-bom", version.ref = "jac
 bouncycastle-bcpg = { module = "org.bouncycastle:bcpg-jdk18on", version.ref = "bouncycastleBuild" }
 bouncycastle-bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastleBuild" }
 guava = { module = "com.google.guava:guava", version.ref = "guavaBuild" }
+httpclient5 = { module = "org.apache.httpcomponents.client5:httpclient5", version.ref = "httpclient5Test" }
 
 mcp-server = { module = "io.modelcontextprotocol:kotlin-sdk-server", version.ref = "mcpKotlinSdk" }
 mcp-client = { module = "io.modelcontextprotocol:kotlin-sdk-client", version.ref = "mcpKotlinSdk" }
