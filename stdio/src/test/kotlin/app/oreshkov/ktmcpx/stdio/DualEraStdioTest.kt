@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
@@ -56,6 +57,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class DualEraStdioTest {
@@ -324,6 +327,71 @@ class DualEraStdioTest {
     }
 
     @Test
+    fun `Claude Code 2_1_335 used interactively answers forms and roots, and gets tasks it polls and answers`() {
+        val server = fixtureServer()
+        // 57 calls, some of them waiting out task and MRTR windows: about 5 s locally.
+        serve(server, bridge = fixtureBridge(server), timeout = 30.seconds) {
+            // Claude Code 2.1.335, interactive, against fixture-server --stdio with Tasks installed (tool-use ids and
+            // root URIs scrubbed): a person called the fixture's tools one by one and filled in every form. Unlike
+            // headless mode, it declares the Tasks extension on tools/call too, so it gets tasks, polls them with
+            // tasks/get and answers their questions with tasks/update. It declares no sampling.
+            val lines = javaClass.getResource("/claude-code-2.1.335-stdio-interactive.jsonl")!!.readText().lines().filter { it.isNotBlank() }
+            // The captured requestStates are signed with that run's key and the task ids were random: send this
+            // server's instead, binding each captured task id to the task created last when it first appears.
+            val requestStates = mutableMapOf<String, JsonElement>()
+            val tasks = mutableListOf<String>()
+            val taskIds = mutableMapOf<String, String>()
+            var taskMeta: JsonElement = JsonObject(emptyMap())
+            val answers = mutableMapOf<String, JsonObject>()
+            for (line in lines) {
+                val captured = Json.parseToJsonElement(line).jsonObject
+                val method = captured["method"]!!.jsonPrimitive.content
+                if (method == "subscriptions/listen") {
+                    send(line)
+                    continue
+                }
+                var params = captured["params"]!!.jsonObject
+                val tool = params["name"]?.jsonPrimitive?.content
+                if ("requestState" in params) params = JsonObject(params + ("requestState" to requestStates.getValue(tool!!)))
+                params["taskId"]?.jsonPrimitive?.content?.let { id ->
+                    taskMeta = params["_meta"]!!
+                    params = JsonObject(params + ("taskId" to JsonPrimitive(taskIds.getOrPut(id) { tasks.last() })))
+                }
+                if (method == "tasks/update") {
+                    // Claude Code answered once tasks/get showed the questions: wait for them, as a replay is faster.
+                    awaitTask(params["taskId"]!!.jsonPrimitive.content, taskMeta) { it != "working" }
+                }
+                val request = JsonObject(captured + ("params" to params))
+                send(request.toString())
+                val answer = collectUntil(request["id"]!!).second
+                answers[request["id"]!!.jsonPrimitive.content] = answer
+                val result = answer["result"] as? JsonObject ?: continue
+                when (result["resultType"]?.jsonPrimitive?.content) {
+                    "input_required" -> requestStates[tool!!] = result["requestState"]!!
+                    "task" -> tasks += result["taskId"]!!.jsonPrimitive.content
+                }
+            }
+
+            fun text(id: Int) = contentText(answers.getValue("$id").result)
+            assertEquals("Hello, Something!", text(5))
+            assertEquals("name=\"something else\", color=\"red\"", text(8))
+            assertEquals("Roots: file:///C:/project", text(12))
+            assertEquals("elicitation: Accept, roots: 1", text(18))
+            assertEquals("User response: action=Accept, content={\"response\":\"dont know\"}", text(22))
+            val errors = answers.filterValues { "error" in it }
+            assertEquals(setOf("9", "10", "23", "24"), errors.keys, "only the sampling tools fail: $errors")
+            assertTrue(errors.values.all { it.errorCode == ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY }, errors.toString())
+
+            // multi_input, confirm_delete, failing_job, protocol_error_job and test_tool_with_task, as they end.
+            val ended = tasks.map { awaitTask(it, taskMeta) { status -> status != "working" && status != "input_required" } }
+            assertEquals(listOf("completed", "completed", "completed", "failed", "completed"), ended.map { it["status"]!!.jsonPrimitive.content })
+            assertEquals("first={\"name\":\"name1\"}, second={\"confirm\":true}", contentText(ended[0]["result"]!!.jsonObject))
+            assertEquals("delete: Accept, confirm=true", contentText(ended[1]["result"]!!.jsonObject))
+            assertEquals("Hello, name2, from a task", contentText(ended[4]["result"]!!.jsonObject))
+        }
+    }
+
+    @Test
     fun `a modern-only client sees only its responses when a handler broadcasts to every session`() = serve(
         broadcastingServer(),
     ) {
@@ -443,6 +511,22 @@ private class StdioSession(private val pipes: Pipes, private val received: Chann
     }
 
     suspend fun responseTo(id: String): JsonObject = collectUntil(JsonPrimitive(id)).second
+
+    private var polls = 0
+
+    /** Polls `tasks/get` for [taskId], sent with [meta], until [done] accepts its status; its last answer. */
+    suspend fun awaitTask(taskId: String, meta: JsonElement, done: (String) -> Boolean): JsonObject {
+        while (true) {
+            val id = "poll-${polls++}"
+            send(request(id, "tasks/get", buildJsonObject {
+                put("taskId", taskId)
+                put("_meta", meta)
+            }))
+            val task = responseTo(id).result
+            if (done(task["status"]!!.jsonPrimitive.content)) return task
+            delay(20.milliseconds)
+        }
+    }
 }
 
 /** Runs [serveDualEraStdio] for [server] on pipes, runs [block] against it, then closes stdin and waits. */
@@ -452,13 +536,14 @@ private fun serve(
     bridgeConfig: ModernBridge.Config.() -> Unit = {},
     maxLineLength: Long = 4L * 1024 * 1024,
     bridge: ModernBridge = ModernBridge(server, bridgeConfig),
+    timeout: Duration = 10.seconds,
     block: suspend StdioSession.() -> Unit,
 ) = runBlocking {
     val pipes = Pipes()
     val received = Channel<JsonObject>(Channel.UNLIMITED)
     val session = StdioSession(pipes, received)
     try {
-        withTimeout(10.seconds) {
+        withTimeout(timeout) {
             coroutineScope {
                 val serving = launch(Dispatchers.IO) {
                     serveDualEraStdio(

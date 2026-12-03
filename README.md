@@ -135,7 +135,9 @@ them on the round that completes it.
 - `requestState` is signed with a random key per bridge. Behind a load balancer, give every instance
   the same key with `requestStateSecret(bytes)`.
 - Claude Code (2.1.335, the latest checked) retries with its answers and the `requestState`, on HTTP and
-  stdio. In headless mode (`claude -p`) it can't show a form, so it answers `cancel`.
+  stdio, over as many rounds as the handler needs. In an interactive session it shows each form and
+  answers with what the person enters, and answers `listRoots` itself. In headless mode (`claude -p`)
+  it can't show a form, so it answers `cancel`. It declares no sampling, so `createMessage` gets -32021.
 
 ```kotlin
 val bridge = ModernBridge(server) {
@@ -175,9 +177,11 @@ val bridge = ModernBridge(server) {
 - A client that doesn't declare the extension gets an `Optional` tool's plain result, and -32021 for a
   `Required` one. Legacy clients are not affected: the SDK serves them as before, and a legacy `task`
   hint on a modern `tools/call` is ignored.
-- Claude Code (2.1.335, the latest checked) declares the extension in `server/discover` but not on
-  `tools/call`, so it gets plain results from `Optional` tools and -32021 from `Required` ones. Mark a
-  tool `Required` only if no such client needs it.
+- Claude Code (2.1.335, the latest checked) declares the extension on `tools/call` in an interactive
+  session, so it gets tasks. It polls them with `tasks/get` rather than naming them in a listen stream, and
+  answers their questions with `tasks/update`. In headless mode (`claude -p`) it declares the extension
+  on every request but `tools/call`, so it gets plain results from `Optional` tools and -32021 from
+  `Required` ones. Mark a tool `Required` only if no headless client needs it.
 - Tasks live in memory for `ttl` (default 1 h) after they are created, and are lost when the process
   restarts; a task still running at `ttl` is cancelled. At most `maxTasks` (default 1000) exist at once. Behind a load balancer, task requests must
   reach the instance that created the task. Task ids are 128 random bits.
