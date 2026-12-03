@@ -98,6 +98,10 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
   on the response stream. On HTTP the answer switches to SSE when the first one arrives, or when the
   result takes longer than `keepAlive` (then the stream carries keep-alives until it ends). On stdio
   they are written as lines before the response. Other notifications are dropped.
+- 2026-07-28 has no `logging/setLevel`: a client asks for logs per request, with
+  `io.modelcontextprotocol/logLevel` in its `_meta`. A request without it gets no log messages, and
+  `subscriptions/listen` streams carry none. A log sent outside any request (from a background
+  coroutine, say) reaches no modern client. Claude Code (2.1.333) sets no log level, so it gets none.
 - A log message reaches a request's stream only when that request's handler sent it, as 2026-07-28
   requires. Logs from child coroutines and `withContext` blocks count. Logs from work handed to
   another scope (a worker pool, a channel to a logging coroutine) are dropped. To keep those, send them
@@ -110,7 +114,9 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
   `resources/updated` its filter asks for, tagged with the subscription id. One long-lived SDK session
   of your `Server`, open while any stream is, receives them, so the SDK's own broadcasts and
   notifications you send to every entry of `server.sessions` both arrive. On HTTP the stream is SSE.
-  Call `bridge.close()` at shutdown to end streams with their final result.
+  Call `bridge.close()` at shutdown to end streams with their final result. Closing is for good: a
+  closed bridge ends each new listen stream at once, and cancels and refuses [tasks](#tasks), so close
+  it only when the process stops serving, and create a new one to serve again.
 
 ### Asking the client for input (MRTR)
 
@@ -170,8 +176,8 @@ val bridge = ModernBridge(server) {
 - Claude Code (2.1.333, the latest checked) declares the extension in `server/discover` but not on
   `tools/call`, so it gets plain results from `Optional` tools and -32021 from `Required` ones. Mark a
   tool `Required` only if no such client needs it.
-- Tasks live in memory for `ttl` (default 1 h) after they are created; a task still running then is
-  cancelled. At most `maxTasks` (default 1000) exist at once. Behind a load balancer, task requests must
+- Tasks live in memory for `ttl` (default 1 h) after they are created, and are lost when the process
+  restarts; a task still running at `ttl` is cancelled. At most `maxTasks` (default 1000) exist at once. Behind a load balancer, task requests must
   reach the instance that created the task. Task ids are 128 random bits.
 - A task belongs to the caller that created it (`dualEra(caller = …)`). `tasks/get`, `tasks/update`,
   `tasks/cancel` and `notifications.taskIds` treat another caller's task exactly like one that doesn't
@@ -179,7 +185,8 @@ val bridge = ModernBridge(server) {
   credential: anyone who has it can read the result, answer the task's questions or cancel it. A server
   with several authenticated users must pass `caller`.
 - A task's SDK session stays open, and in `server.sessions`, until the task ends. `bridge.close()`
-  cancels the tasks still running, and `serveDualEraStdio` closes the bridge when stdin ends.
+  cancels the tasks still running and forgets the rest. After it, a task-supporting `tools/call` from a
+  client that declares the extension gets -32603. `serveDualEraStdio` closes the bridge when stdin ends.
 - A `subscriptions/listen` stream with `notifications.taskIds` gets `notifications/tasks` for each of
   those tasks: the task as it is when the stream opens, then again on each change until it ends, each
   time what `tasks/get` would answer. A change of `statusMessage` alone is sent at most once per

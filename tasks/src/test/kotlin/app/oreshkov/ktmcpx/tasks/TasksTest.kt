@@ -434,6 +434,20 @@ class TasksTest {
         bridge.close()
         withTimeout(5.seconds) { cancelled.await() }
     }
+
+    @Test
+    fun `a closed bridge stays closed to tasks, not to other calls`(): Unit = runBlocking {
+        val bridge = bridge()
+        val before = bridge.tool("required_fast").result.string("taskId")!!
+        bridge.close()
+
+        assertEquals("plain", withTimeout(5.seconds) { bridge.tool("plain") }.result.text)
+        for ((name, seconds) in listOf("slow" to 0.0, "slow" to 1.0, "required_fast" to null)) {
+            val reply = withTimeout(5.seconds) { bridge.tool(name, seconds) }
+            assertEquals(ModernErrorCodes.INTERNAL_ERROR, reply.code, "$name ($seconds s): ${reply.message}")
+        }
+        assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(before)).code, "its tasks are gone")
+    }
 }
 
 // --- the server under test ---------------------------------------------------------------------
