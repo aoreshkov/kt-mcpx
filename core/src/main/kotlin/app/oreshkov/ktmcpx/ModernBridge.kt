@@ -249,6 +249,11 @@ public class ModernBridge(
      * Ends every open `subscriptions/listen` stream with its final result, so each [handle] call serving
      * one returns, and refuses new ones the same way. Then closes the installed extensions and stops
      * the calls they kept running. Call it before the server shuts down. Other requests are not affected.
+     *
+     * Closing is for good, and closing again does nothing. A closed bridge ends every new listen stream
+     * at once with its final result, and an extension that keeps calls running can no longer start one:
+     * with `kt-mcpx-tasks`, a task-supporting `tools/call` from a client that declares the extension gets
+     * -32603, and the tasks the bridge held are gone. To serve those again, create a new bridge.
      */
     public suspend fun close() {
         subscriptions.close()
