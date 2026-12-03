@@ -32,6 +32,9 @@ Built against Kotlin SDK 0.16, like 0.2.
 - `kt-mcpx-testing`: `CapturedTraffic.CLAUDE_CODE_2_1_333_MODERN`, Claude Code 2.1.333 against the
   fixture server with Tasks installed. It opens a `subscriptions/listen` stream after `server/discover`,
   and declares the Tasks extension on every request except `tools/call`, so it never gets a task.
+- `kt-mcpx-testing`: `CapturedTraffic.CLAUDE_CODE_2_1_335_MODERN`, Claude Code 2.1.335 (headless) against
+  the fixture server, with an MRTR round: it retries an `input_required` `tools/call` with
+  `inputResponses` and the `requestState` it was given.
 - `kt-mcpx-ktor`: `dualEra(keepAlive = …)` (default 30 s). An SSE answer that has sent nothing for that
   long gets a `: keep-alive` comment line, so an idle `subscriptions/listen` stream or a long call is not
   cut by a client or proxy idle timeout. `Duration.INFINITE` turns it off.

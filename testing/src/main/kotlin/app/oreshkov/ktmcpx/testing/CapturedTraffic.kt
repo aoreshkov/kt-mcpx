@@ -54,6 +54,16 @@ public object CapturedTraffic {
      */
     public val CLAUDE_CODE_2_1_333_MODERN: List<CapturedExchange> by lazy { load("claude-code-2.1.333/modern.json") }
 
+    /**
+     * Claude Code 2.1.335, headless (`claude -p`), against kt-mcpx's fixture server with Tasks installed:
+     * as 2.1.333 up to the lists, then MRTR. `test_input_required_result_elicitation` answers
+     * `input_required` with one form question, and Claude Code retries the call with `inputResponses`
+     * (`cancel`, since headless mode can't show the form) and the `requestState` it was given, which
+     * completes it. The `requestState` is signed with that run's random key, so a replay must take the
+     * one its own server answers.
+     */
+    public val CLAUDE_CODE_2_1_335_MODERN: List<CapturedExchange> by lazy { load("claude-code-2.1.335/modern.json") }
+
     /** Claude Code 2.1.331 with `MCP_PROTOCOL_NEGOTIATION=legacy`: the legacy handshake only. */
     public val CLAUDE_CODE_2_1_331_LEGACY: List<CapturedExchange> by lazy { load("claude-code-2.1.331/legacy.json") }
 

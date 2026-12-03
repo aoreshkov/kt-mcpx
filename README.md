@@ -101,7 +101,7 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
 - 2026-07-28 has no `logging/setLevel`: a client asks for logs per request, with
   `io.modelcontextprotocol/logLevel` in its `_meta`. A request without it gets no log messages, and
   `subscriptions/listen` streams carry none. A log sent outside any request (from a background
-  coroutine, say) reaches no modern client. Claude Code (2.1.333) sets no log level, so it gets none.
+  coroutine, say) reaches no modern client. Claude Code (2.1.335) sets no log level, so it gets none.
 - A log message reaches a request's stream only when that request's handler sent it, as 2026-07-28
   requires. Logs from child coroutines and `withContext` blocks count. Logs from work handed to
   another scope (a worker pool, a channel to a logging coroutine) are dropped. To keep those, send them
@@ -134,6 +134,8 @@ them on the round that completes it.
   `ModernInputRequests.KEY_META` in the request's `_meta`.
 - `requestState` is signed with a random key per bridge. Behind a load balancer, give every instance
   the same key with `requestStateSecret(bytes)`.
+- Claude Code (2.1.335, the latest checked) retries with its answers and the `requestState`, on HTTP and
+  stdio. In headless mode (`claude -p`) it can't show a form, so it answers `cancel`.
 
 ```kotlin
 val bridge = ModernBridge(server) {
@@ -173,7 +175,7 @@ val bridge = ModernBridge(server) {
 - A client that doesn't declare the extension gets an `Optional` tool's plain result, and -32021 for a
   `Required` one. Legacy clients are not affected: the SDK serves them as before, and a legacy `task`
   hint on a modern `tools/call` is ignored.
-- Claude Code (2.1.333, the latest checked) declares the extension in `server/discover` but not on
+- Claude Code (2.1.335, the latest checked) declares the extension in `server/discover` but not on
   `tools/call`, so it gets plain results from `Optional` tools and -32021 from `Required` ones. Mark a
   tool `Required` only if no such client needs it.
 - Tasks live in memory for `ttl` (default 1 h) after they are created, and are lost when the process

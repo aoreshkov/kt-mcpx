@@ -40,7 +40,7 @@ Analysis and plan documents live in `docs/`, which is private and git-ignored.
     `StdioServerTransport`. Modern lines go to the bridge, everything else to one long-lived SDK session;
     `notifications/cancelled` cancels a modern request in flight. Lines are read by `BoundedLines.kt`,
     which skips a line over `maxLineLength` without buffering it. Its tests replay scrubbed Claude Code
-    stdio captures (2.1.331 and 2.1.333, `src/test/resources/`).
+    stdio captures (2.1.331, 2.1.333 and 2.1.335, `src/test/resources/`).
   - `tasks/` (`:kt-mcpx-tasks`): `ModernBridge.Config.installTasks { }`, the Tasks extension on the core
     SPI. Public API is only `installTasks`, `TasksConfig` and `ModernTasks.EXTENSION_ID`; the
     `BridgeExtension` is `internal/TaskExtension.kt`, the in-memory table `internal/TaskTable.kt`. Tools opt

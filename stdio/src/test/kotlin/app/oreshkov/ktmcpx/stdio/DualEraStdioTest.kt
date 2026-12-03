@@ -289,6 +289,41 @@ class DualEraStdioTest {
     }
 
     @Test
+    fun `Claude Code 2_1_335's stdio session retries an input_required call with its answers and the requestState`() {
+        val server = fixtureServer()
+        serve(server, bridge = fixtureBridge(server)) {
+            // Claude Code 2.1.335, headless, against fixture-server --stdio with Tasks installed (tool-use id
+            // scrubbed): as 2.1.333 up to the lists, then test_input_required_result_elicitation twice, the
+            // second time with inputResponses (cancel) and the requestState of the first answer.
+            val lines = javaClass.getResource("/claude-code-2.1.335-stdio.jsonl")!!.readText().lines().filter { it.isNotBlank() }
+            var requestState: JsonElement? = null
+            for (line in lines) {
+                var request = Json.parseToJsonElement(line).jsonObject
+                if (request["method"]!!.jsonPrimitive.content == "subscriptions/listen") {
+                    send(line)
+                    continue
+                }
+                val params = request["params"]!!.jsonObject
+                if ("requestState" in params) {
+                    // The captured state is signed with that run's key: send this server's instead.
+                    val state = requestState ?: error("a retry before any input_required")
+                    request = JsonObject(request + ("params" to JsonObject(params + ("requestState" to state))))
+                }
+                send(request.toString())
+                val result = collectUntil(request["id"]!!).second.result
+                if (result["resultType"]?.jsonPrimitive?.content == "input_required") {
+                    assertEquals(setOf("user_name"), result["inputRequests"]!!.jsonObject.keys, result.toString())
+                    requestState = result["requestState"]
+                } else {
+                    assertEquals("complete", result["resultType"]?.jsonPrimitive?.content, result.toString())
+                }
+            }
+            assertTrue(requestState != null, "the first tools/call asked")
+            assertEquals("Hello, null!", contentText(log.last().result))
+        }
+    }
+
+    @Test
     fun `a modern-only client sees only its responses when a handler broadcasts to every session`() = serve(
         broadcastingServer(),
     ) {

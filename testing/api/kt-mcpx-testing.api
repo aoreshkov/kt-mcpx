@@ -27,6 +27,7 @@ public final class app/oreshkov/ktmcpx/testing/CapturedTraffic {
 	public final fun getCLAUDE_CODE_2_1_331_LEGACY ()Ljava/util/List;
 	public final fun getCLAUDE_CODE_2_1_331_MODERN ()Ljava/util/List;
 	public final fun getCLAUDE_CODE_2_1_333_MODERN ()Ljava/util/List;
+	public final fun getCLAUDE_CODE_2_1_335_MODERN ()Ljava/util/List;
 	public final fun load (Ljava/lang/String;)Ljava/util/List;
 }
 
