@@ -11,9 +11,9 @@ kt-mcpx lets a server built on the official Kotlin SDK answer MCP 2026-07-28 req
 traffic stays on the SDK. Tools, resources and prompts keep their SDK registration code. kt-mcpx is a
 library that kt-mcp uses; it is not kt-mcp, and it is not a port of any other project named "mcpx".
 
-**Status:** 0.2.0. Tools, resources, resource templates, prompts, completions, MRTR
-(`input_required`) and `subscriptions/listen` work over Streamable HTTP and stdio, and every required
-2026-07-28 conformance scenario passes. The Tasks extension (`kt-mcpx-tasks`) is on `main`, for 0.3.0.
+**Status:** 0.3.0. Tools, resources, resource templates, prompts, completions, MRTR
+(`input_required`), `subscriptions/listen` and the Tasks extension (`kt-mcpx-tasks`) work over
+Streamable HTTP and stdio, and every required 2026-07-28 conformance scenario passes.
 
 kt-mcpx is meant to be deleted: once the Kotlin SDK serves both eras on one endpoint itself, servers
 drop the dependency, the `dualEra` line and the stdio call, and this repository is archived. Issues
@@ -25,10 +25,10 @@ From Maven Central, with the same Kotlin SDK minor version (see [Compatibility](
 
 ```kotlin
 dependencies {
-    implementation("app.oreshkov.ktmcpx:kt-mcpx-ktor:0.2.0")  // Streamable HTTP (brings kt-mcpx-core)
-    implementation("app.oreshkov.ktmcpx:kt-mcpx-stdio:0.2.0") // stdio (brings kt-mcpx-core)
-    // implementation("app.oreshkov.ktmcpx:kt-mcpx-tasks:0.3.0") // the Tasks extension, from 0.3.0
-    testImplementation("app.oreshkov.ktmcpx:kt-mcpx-testing:0.2.0")
+    implementation("app.oreshkov.ktmcpx:kt-mcpx-ktor:0.3.0")  // Streamable HTTP (brings kt-mcpx-core)
+    implementation("app.oreshkov.ktmcpx:kt-mcpx-stdio:0.3.0") // stdio (brings kt-mcpx-core)
+    implementation("app.oreshkov.ktmcpx:kt-mcpx-tasks:0.3.0") // the Tasks extension (optional)
+    testImplementation("app.oreshkov.ktmcpx:kt-mcpx-testing:0.3.0")
 }
 ```
 
@@ -277,6 +277,7 @@ your server.
 
 | kt-mcpx | Kotlin SDK | MCP revisions |
 |---|---|---|
+| 0.3 | 0.16 | 2026-07-28 through the bridge, with the Tasks extension; legacy revisions through the SDK |
 | 0.2 | 0.16 | 2026-07-28 through the bridge; legacy revisions through the SDK |
 | 0.1 | 0.16 | 2026-07-28 through the bridge; legacy revisions through the SDK |
 
