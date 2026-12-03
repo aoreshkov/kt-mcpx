@@ -45,6 +45,9 @@ internal class TaskExtension(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("kt-mcpx-tasks"))
     private val sweeping = AtomicBoolean(false)
 
+    /** Set by [close], after which no task starts: [toolCall] treats every tool as it does with no room. */
+    @Volatile private var closed = false
+
     override val id: String = ModernTasks.EXTENSION_ID
 
     override val methods: Map<String, String?> = mapOf(
@@ -87,6 +90,8 @@ internal class TaskExtension(
         if (support != TaskSupport.Optional && support != TaskSupport.Required) return null
         val required = support == TaskSupport.Required
         if (!request.declares(id)) return if (required) missingExtension() else null
+        // A closed bridge can't run a call on past its request, so an Optional tool answers as usual.
+        if (closed) return if (required) ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, "The server no longer starts tasks") else null
         if (!tasks.hasRoom()) {
             return if (required) ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, "Too many tasks; try again later") else null
         }
@@ -133,6 +138,7 @@ internal class TaskExtension(
     }
 
     override suspend fun close() {
+        closed = true
         tasks.clear()
         scope.cancel()
     }

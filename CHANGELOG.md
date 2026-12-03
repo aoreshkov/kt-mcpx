@@ -21,7 +21,9 @@ Built against Kotlin SDK 0.16, like 0.2.
   `tasks/cancel` cancels the handler. A `Required` tool gets -32021 from a client without the extension.
   Tasks live in memory for `ttl` (default 1 hour), at most `maxTasks` (default 1000) at once. A
   `subscriptions/listen` stream that names tasks in `notifications.taskIds` gets `notifications/tasks`
-  with each one's state when it opens, then on every change until the task ends.
+  with each one's state when it opens, then on every change until the task ends. `bridge.close()`
+  cancels running tasks and forgets the rest; after it no task starts, so an `Optional` tool answers as
+  usual and a `Required` one gets -32603.
 - `kt-mcpx-core`: `ModernBridge.Config.install(extension)` and the `app.oreshkov.ktmcpx.extension` SPI
   (`BridgeExtension`, implementing it needs `@OptIn(KtMcpxExtensionApi::class)`), which
   `kt-mcpx-tasks` is built on: an extension adds methods, is advertised in `server/discover`, can
