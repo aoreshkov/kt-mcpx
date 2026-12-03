@@ -5,19 +5,50 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/aoreshkov/kt-mcpx/badge)](https://scorecard.dev/viewer/?uri=github.com/aoreshkov/kt-mcpx)
 [![License](https://img.shields.io/github/license/aoreshkov/kt-mcpx)](LICENSE)
 
-A dual-era bridge for MCP servers built on the Kotlin SDK.
+Serve MCP 2026-07-28 clients from the Kotlin SDK server you already have: stateless requests, MRTR
+(`input_required`), `subscriptions/listen` and the Tasks extension, over Streamable HTTP and stdio.
+Your tools, resources and prompts keep their SDK registration code, legacy clients stay on the SDK,
+and you drop the dependency once the SDK serves 2026-07-28 itself.
 
-kt-mcpx lets a server built on the official Kotlin SDK answer MCP 2026-07-28 requests while its legacy
-traffic stays on the SDK. Tools, resources and prompts keep their SDK registration code. kt-mcpx is a
-library that kt-mcp uses; it is not kt-mcp, and it is not a port of any other project named "mcpx".
+```kotlin
+val bridge = ModernBridge(server) { installTasks() } // installTasks is optional (kt-mcpx-tasks)
+mcpStreamableHttp(path = "/mcp") { server }          // legacy clients, as before
+dualEra("/mcp") { bridge }                          // 2026-07-28 clients on the same endpoint
+```
 
-**Status:** 0.3.0. Tools, resources, resource templates, prompts, completions, MRTR
-(`input_required`), `subscriptions/listen` and the Tasks extension (`kt-mcpx-tasks`) work over
-Streamable HTTP and stdio, and every required 2026-07-28 conformance scenario passes.
+**Status:** 0.3.0, built against Kotlin SDK 0.16.
+
+- Tools, resources, resource templates, prompts, completions, MRTR, `subscriptions/listen` and the
+  Tasks extension (`kt-mcpx-tasks`) work over Streamable HTTP and stdio.
+- Every required 2026-07-28 scenario of the official conformance suite passes in CI, and so do the
+  Tasks extension scenarios (see [Conformance](#conformance)).
+- Tested against requests captured from Claude Code 2.1.331 to 2.1.335, over HTTP and stdio.
+- The artifacts on Maven Central are signed and provenance-attested, and each module has a CycloneDX
+  SBOM.
+
+Questions about using kt-mcpx go to [Discussions](https://github.com/aoreshkov/kt-mcpx/discussions);
+bugs and feature requests to [issues](https://github.com/aoreshkov/kt-mcpx/issues).
+
+## When to use it
+
+The Kotlin SDK is adding 2026-07-28 support over several releases. As of 2026-12-03, its
+[milestones](https://github.com/modelcontextprotocol/kotlin-sdk/milestones) place each feature as
+follows (milestones carry no dates and can move):
+
+| Feature | kt-mcpx | Kotlin SDK milestone |
+|---|---|---|
+| 2026-07-28 and legacy clients on one endpoint, `subscriptions/listen` | 0.1, 0.2 | 0.17.0 |
+| MRTR (`input_required`) | 0.2 | 0.18.0 |
+| Tasks extension | 0.3 | 0.23.0 |
+
+Use kt-mcpx when you need one of these before the SDK release that brings it, on JVM 17 or newer.
 
 kt-mcpx is meant to be deleted: once the Kotlin SDK serves both eras on one endpoint itself, servers
 drop the dependency, the `dualEra` line and the stdio call, and this repository is archived. Issues
 outside that scope (a dual-era bridge for SDK users) are closed with a pointer to the SDK.
+
+kt-mcpx is a library that kt-mcp uses; it is not kt-mcp, and it is not a port of any other project
+named "mcpx".
 
 ## Installation
 
