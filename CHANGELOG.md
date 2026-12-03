@@ -19,7 +19,9 @@ Built against Kotlin SDK 0.16, like 0.2.
   window through MRTR, and otherwise answers `resultType: "task"` and runs on. `tasks/get` inlines the
   open questions, the result or the error; a question asked during the task waits for `tasks/update`;
   `tasks/cancel` cancels the handler. A `Required` tool gets -32021 from a client without the extension.
-  Tasks live in memory for `ttl` (default 1 hour), at most `maxTasks` (default 1000) at once. A
+  Tasks live in memory for `ttl` (default 1 hour), at most `maxTasks` (default 1000) at once, so behind
+  a load balancer each client must be routed to one instance (the README explains why `Mcp-Name` isn't
+  enough). A
   `subscriptions/listen` stream that names tasks in `notifications.taskIds` gets `notifications/tasks`
   with each one's state when it opens, then on every change until the task ends. `bridge.close()`
   cancels running tasks and forgets the rest; after it no task starts, so an `Optional` tool answers as
