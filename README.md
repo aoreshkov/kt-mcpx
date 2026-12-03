@@ -183,8 +183,13 @@ val bridge = ModernBridge(server) {
   on every request but `tools/call`, so it gets plain results from `Optional` tools and -32021 from
   `Required` ones. Mark a tool `Required` only if no headless client needs it.
 - Tasks live in memory for `ttl` (default 1 h) after they are created, and are lost when the process
-  restarts; a task still running at `ttl` is cancelled. At most `maxTasks` (default 1000) exist at once. Behind a load balancer, task requests must
-  reach the instance that created the task. Task ids are 128 random bits.
+  restarts; a task still running at `ttl` is cancelled. At most `maxTasks` (default 1000) exist at once.
+  Task ids are 128 random bits.
+- Behind a load balancer, `tasks/get`, `tasks/update` and `tasks/cancel` must reach the instance that
+  created the task: it holds the task and runs its handler. Over HTTP, clients put the task id in the
+  `Mcp-Name` header of those requests, but the instance is picked before the id exists, so hashing on
+  that header doesn't find it. Route each client to one instance (affinity on its credentials or
+  address), or serve tasks from a single instance.
 - A task belongs to the caller that created it (`dualEra(caller = …)`). `tasks/get`, `tasks/update`,
   `tasks/cancel` and `notifications.taskIds` treat another caller's task exactly like one that doesn't
   exist. Without `caller` (and always on stdio), every caller is `null`, so the task id is the only

@@ -31,7 +31,8 @@ import kotlin.time.Duration.Companion.seconds
  * `Required` one. Legacy clients are not affected.
  *
  * Tasks live in this process's memory: behind a load balancer, `tasks/get`, `tasks/update` and
- * `tasks/cancel` must reach the instance that created the task.
+ * `tasks/cancel` must reach the instance that created the task. Their `Mcp-Name` header carries the task
+ * id, but the instance is picked before the id exists, so route each client to one instance instead.
  *
  * A task belongs to the request's caller (`ModernBridge.handle`'s `caller`, which `dualEra(caller = ...)`
  * supplies): to any other caller, its id answers exactly like an unknown one, in `tasks/get`,

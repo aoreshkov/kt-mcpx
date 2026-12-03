@@ -167,7 +167,7 @@ internal class TaskRecord(
         statusPending = false
         if (watchers.isEmpty()) return
         lastNotified = TimeSource.Monotonic.markNow()
-        val params = status(observed, lastUpdatedAt)
+        val params = snapshotOf(observed, lastUpdatedAt).status()
         watchers.removeAll { stream -> !stream.send(NOTIFICATION, params) }
         if (observed is DetachedState.Ended) watchers.clear()
     }
@@ -182,8 +182,8 @@ internal class TaskRecord(
      */
     @Synchronized
     fun watch(stream: ListenStream, now: Instant) {
-        val (state, updated) = refresh(now)
-        if (stream.send(NOTIFICATION, status(state, updated)) && state !is DetachedState.Ended) watchers += stream
+        val snapshot = snapshot(now)
+        if (stream.send(NOTIFICATION, snapshot.status()) && snapshot.state !is DetachedState.Ended) watchers += stream
     }
 
     @Synchronized
@@ -198,29 +198,57 @@ internal class TaskRecord(
         call?.cancel()
     }
 
-    /** The `CreateTaskResult`: `resultType: "task"` and the task fields. */
-    fun created(now: Instant): JsonObject {
+    /** The task as it is at [now], after noting the call's current state. */
+    fun snapshot(now: Instant): TaskSnapshot {
         val (state, updated) = refresh(now)
-        return buildJsonObject {
-            put("resultType", "task")
-            taskFields(state, updated)
-        }
+        return snapshotOf(state, updated)
+    }
+
+    private fun snapshotOf(state: DetachedState, updated: Instant) =
+        TaskSnapshot(id, owner, createdAt, updated, ttl, pollInterval, state)
+
+    /** The `CreateTaskResult` at [now]; see [TaskSnapshot.created]. */
+    fun created(now: Instant): JsonObject = snapshot(now).created()
+
+    /** The `tasks/get` result at [now]; see [TaskSnapshot.detailed]. */
+    fun detailed(now: Instant): JsonObject = snapshot(now).detailed()
+
+    private companion object {
+        const val NOTIFICATION = "notifications/tasks"
+    }
+}
+
+/**
+ * One task at one moment, as plain values: everything the wire format reports about it and its [owner].
+ * It holds no live call, so it is what a task store would keep; [TaskRecord] adds the running call and
+ * the listen streams that watch it.
+ */
+internal data class TaskSnapshot(
+    val id: String,
+    val owner: String?,
+    val createdAt: Instant,
+    val lastUpdatedAt: Instant,
+    val ttl: Duration,
+    val pollInterval: Duration,
+    val state: DetachedState,
+) {
+    /** The `CreateTaskResult`: `resultType: "task"` and the task fields. */
+    fun created(): JsonObject = buildJsonObject {
+        put("resultType", "task")
+        taskFields()
     }
 
     /** The `tasks/get` result: the task fields, with its questions, result or error inlined. */
-    fun detailed(now: Instant): JsonObject {
-        val (state, updated) = refresh(now)
-        return buildJsonObject {
-            put("resultType", "complete")
-            detailedFields(state, updated)
-        }
+    fun detailed(): JsonObject = buildJsonObject {
+        put("resultType", "complete")
+        detailedFields()
     }
 
     /** The `notifications/tasks` params: what `tasks/get` answers, without `resultType`. */
-    private fun status(state: DetachedState, updated: Instant): JsonObject = buildJsonObject { detailedFields(state, updated) }
+    fun status(): JsonObject = buildJsonObject { detailedFields() }
 
-    private fun JsonObjectBuilder.detailedFields(state: DetachedState, updated: Instant) {
-        taskFields(state, updated)
+    private fun JsonObjectBuilder.detailedFields() {
+        taskFields()
         when (state) {
             is DetachedState.Running -> if (state.inputRequests.isNotEmpty()) put("inputRequests", JsonObject(state.inputRequests))
             is DetachedState.Completed -> put("result", state.result)
@@ -229,11 +257,11 @@ internal class TaskRecord(
         }
     }
 
-    private fun JsonObjectBuilder.taskFields(state: DetachedState, updated: Instant) {
+    private fun JsonObjectBuilder.taskFields() {
         put("taskId", id)
         put("status", statusOf(state))
         put("createdAt", createdAt.toString())
-        put("lastUpdatedAt", updated.toString())
+        put("lastUpdatedAt", lastUpdatedAt.toString())
         statusMessageOf(state)?.let { put("statusMessage", it) }
         put("ttlMs", ttl.inWholeMilliseconds)
         put("pollIntervalMs", pollInterval.inWholeMilliseconds)
@@ -251,9 +279,5 @@ internal class TaskRecord(
         is DetachedState.Completed -> "completed"
         is DetachedState.Failed -> "failed"
         DetachedState.Cancelled -> "cancelled"
-    }
-
-    private companion object {
-        const val NOTIFICATION = "notifications/tasks"
     }
 }
