@@ -252,8 +252,8 @@ public class ModernBridge(
      *
      * Closing is for good, and closing again does nothing. A closed bridge ends every new listen stream
      * at once with its final result, and an extension that keeps calls running can no longer start one:
-     * with `kt-mcpx-tasks`, a task-supporting `tools/call` from a client that declares the extension gets
-     * -32603, and the tasks the bridge held are gone. To serve those again, create a new bridge.
+     * with `kt-mcpx-tasks`, an `Optional` tool answers as usual, within its request, a `Required` one gets
+     * -32603, and the tasks the bridge held are gone. To serve tasks again, create a new bridge.
      */
     public suspend fun close() {
         subscriptions.close()

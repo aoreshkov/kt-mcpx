@@ -115,8 +115,8 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
   of your `Server`, open while any stream is, receives them, so the SDK's own broadcasts and
   notifications you send to every entry of `server.sessions` both arrive. On HTTP the stream is SSE.
   Call `bridge.close()` at shutdown to end streams with their final result. Closing is for good: a
-  closed bridge ends each new listen stream at once, and cancels and refuses [tasks](#tasks), so close
-  it only when the process stops serving, and create a new one to serve again.
+  closed bridge ends each new listen stream at once, and cancels running [tasks](#tasks) and starts no
+  new ones, so close it only when the process stops serving, and create a new one to serve again.
 
 ### Asking the client for input (MRTR)
 
@@ -191,8 +191,9 @@ val bridge = ModernBridge(server) {
   credential: anyone who has it can read the result, answer the task's questions or cancel it. A server
   with several authenticated users must pass `caller`.
 - A task's SDK session stays open, and in `server.sessions`, until the task ends. `bridge.close()`
-  cancels the tasks still running and forgets the rest. After it, a task-supporting `tools/call` from a
-  client that declares the extension gets -32603. `serveDualEraStdio` closes the bridge when stdin ends.
+  cancels the tasks still running and forgets the rest. After it, no task starts: an `Optional` tool
+  answers as usual, within its request, and a `Required` one gets -32603. `serveDualEraStdio` closes the
+  bridge when stdin ends.
 - A `subscriptions/listen` stream with `notifications.taskIds` gets `notifications/tasks` for each of
   those tasks: the task as it is when the stream opens, then again on each change until it ends, each
   time what `tasks/get` would answer. A change of `statusMessage` alone is sent at most once per

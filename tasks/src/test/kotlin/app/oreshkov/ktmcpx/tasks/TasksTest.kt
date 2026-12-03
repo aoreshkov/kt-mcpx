@@ -436,16 +436,21 @@ class TasksTest {
     }
 
     @Test
-    fun `a closed bridge stays closed to tasks, not to other calls`(): Unit = runBlocking {
+    fun `a closed bridge starts no task, so an Optional tool answers as usual and a Required one gets -32603`(): Unit = runBlocking {
         val bridge = bridge()
         val before = bridge.tool("required_fast").result.string("taskId")!!
         bridge.close()
 
         assertEquals("plain", withTimeout(5.seconds) { bridge.tool("plain") }.result.text)
-        for ((name, seconds) in listOf("slow" to 0.0, "slow" to 1.0, "required_fast" to null)) {
-            val reply = withTimeout(5.seconds) { bridge.tool(name, seconds) }
-            assertEquals(ModernErrorCodes.INTERNAL_ERROR, reply.code, "$name ($seconds s): ${reply.message}")
+        // Past the creation window too: the call runs to its end within the request.
+        for (seconds in listOf(0.0, 1.0)) {
+            val result = withTimeout(5.seconds) { bridge.tool("slow", seconds) }.result
+            assertEquals("complete", result.string("resultType"), result.toString())
+            assertEquals("slept $seconds", result.text)
         }
+        val required = withTimeout(5.seconds) { bridge.tool("required_fast") }
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, required.code, "${required.message}")
+        assertEquals("The server no longer starts tasks", required.error["message"]?.jsonPrimitive?.content)
         assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(before)).code, "its tasks are gone")
     }
 }
