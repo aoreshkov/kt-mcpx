@@ -15,4 +15,8 @@ dependencies {
     testImplementation(project(":fixture-server"))
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.kotlinx.coroutines.test)
+    constraints {
+        // The test host's Apache HTTP client, raised to a patched version.
+        testImplementation(libs.httpclient5)
+    }
 }
