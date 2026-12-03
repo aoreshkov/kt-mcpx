@@ -20,7 +20,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -29,8 +31,8 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Replays what Claude Code sent (2.1.331 to kt-mcp, a stateless SDK route on `/w/sample/mcp`; 2.1.333 to
- * the fixture server) against that route with `dualEra` added: the shape a stateless adopter gets.
+ * Replays what Claude Code sent (2.1.331 to kt-mcp, a stateless SDK route on `/w/sample/mcp`; 2.1.333 and
+ * 2.1.335 to the fixture server) against that route with `dualEra` added: the shape a stateless adopter gets.
  */
 class CapturedTrafficTest {
     private val skippedHeaders = setOf("host", "content-length", "connection", "accept-encoding", "transfer-encoding")
@@ -117,6 +119,54 @@ class CapturedTrafficTest {
             assertEquals(200, status, body)
             assertTrue("notifications/subscriptions/acknowledged" in body, body)
         }
+    }
+
+    @Test
+    fun `Claude Code 2_1_335 retries an input_required call with its answers and the requestState`() = testApplication {
+        val server = fixtureServer()
+        val bridge = fixtureBridge(server)
+        application {
+            mcpStatelessStreamableHttp(path = "/w/sample/mcp") { server }
+            routing { dualEra("/w/sample/mcp") { bridge } }
+        }
+        val traffic = CapturedTraffic.CLAUDE_CODE_2_1_335_MODERN.map { it.copyToPath("/w/sample/mcp") }
+        val listen = traffic.single { it.request.headers["mcp-method"] == "subscriptions/listen" }
+        val (ask, retry) = traffic.filter { it.request.headers["mcp-method"] == "tools/call" }
+
+        coroutineScope {
+            val listening = async { replay(listen) }
+            for (exchange in traffic - listen - ask - retry) {
+                val (status, body) = replay(exchange)
+                assertEquals(exchange.response.status, status, "$exchange: $body")
+            }
+
+            val (askStatus, askBody) = replay(ask)
+            assertEquals(200, askStatus, askBody)
+            val asked = Json.parseToJsonElement(askBody).jsonObject["result"]!!.jsonObject
+            val captured = ask.response.body.jsonObject["result"]!!.jsonObject
+            assertEquals("input_required", asked["resultType"]!!.jsonPrimitive.content, askBody)
+            assertEquals(captured["inputRequests"], asked["inputRequests"], "the same question, under the key Claude Code answered")
+
+            // The captured requestState is signed with that run's key: send this server's instead.
+            val (status, body) = replay(retry.withRequestState(asked["requestState"]!!))
+            assertEquals(200, status, body)
+            assertEquals(retry.response.body.jsonObject["result"], Json.parseToJsonElement(body).jsonObject["result"], body)
+
+            bridge.close()
+            val (listenStatus, listenBody) = withTimeout(5.seconds) { listening.await() }
+            assertEquals(200, listenStatus, listenBody)
+            assertTrue("notifications/subscriptions/acknowledged" in listenBody, listenBody)
+        }
+    }
+
+    private fun CapturedExchange.withRequestState(state: JsonElement): CapturedExchange {
+        val body = request.body.jsonObject
+        val params = JsonObject(body["params"]!!.jsonObject + ("requestState" to state))
+        return CapturedExchange(
+            seq,
+            app.oreshkov.ktmcpx.testing.CapturedRequest(request.method, request.path, request.headers, JsonObject(body + ("params" to params))),
+            response,
+        )
     }
 
     private fun CapturedExchange.copyToPath(path: String) = CapturedExchange(
