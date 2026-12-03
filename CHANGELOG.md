@@ -41,6 +41,11 @@ Built against Kotlin SDK 0.16, like 0.2.
 - `kt-mcpx-tasks`: a task belongs to the caller that created it. `tasks/get`, `tasks/update`,
   `tasks/cancel` and `notifications.taskIds` answer another caller's task exactly like an unknown one.
   Without a caller, the task id is still the only credential.
+- `kt-mcpx-tasks`: a task's `statusMessage` carries its handler's latest progress (the notification's
+  `message`, or "`progress` of `total`"); the bridge gives the handler a progress token when the client
+  sent none. A listen stream gets a change of `statusMessage` alone at most once per `pollInterval`.
+  A failed task's `statusMessage` is its error message. In `kt-mcpx-core`'s extension SPI:
+  `DetachedState.Running.statusMessage`.
 - Every published module has a CycloneDX SBOM of its runtime dependencies, on Maven Central as the
   `-cyclonedx.json` artifact (signed and provenance-attested like the jar) and attached to the GitHub
   release.

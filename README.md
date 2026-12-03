@@ -160,6 +160,10 @@ val bridge = ModernBridge(server) {
   pass `RequestOptions(timeout = …)` to questions a person may take longer to answer.
 - `tasks/get` reports the status and inlines the open questions, the result (a tool error is still
   `completed`, with `isError`) or the JSON-RPC error (`failed`). `tasks/cancel` cancels the handler.
+- The handler's progress becomes the task's `statusMessage`: the latest notification's `message`, or
+  "`progress` of `total`". A client rarely sends a `progressToken` for a call that may become a task,
+  so the bridge gives the handler one of its own when there is none. A failed task's `statusMessage`
+  is its error message.
 - A client that doesn't declare the extension gets an `Optional` tool's plain result, and -32021 for a
   `Required` one. Legacy clients are not affected: the SDK serves them as before, and a legacy `task`
   hint on a modern `tools/call` is ignored.
@@ -178,7 +182,8 @@ val bridge = ModernBridge(server) {
   cancels the tasks still running, and `serveDualEraStdio` closes the bridge when stdin ends.
 - A `subscriptions/listen` stream with `notifications.taskIds` gets `notifications/tasks` for each of
   those tasks: the task as it is when the stream opens, then again on each change until it ends, each
-  time what `tasks/get` would answer. The acknowledgement lists only the ids it found for the caller,
+  time what `tasks/get` would answer. A change of `statusMessage` alone is sent at most once per
+  `pollInterval`, the latest one last. The acknowledgement lists only the ids it found for the caller,
   and the request needs the extension declared (else -32021). Clients that don't listen poll
   `tasks/get` at the task's `pollIntervalMs`.
 

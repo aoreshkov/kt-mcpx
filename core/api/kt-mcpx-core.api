@@ -213,7 +213,9 @@ public final class app/oreshkov/ktmcpx/extension/DetachedState$Failed : app/ores
 
 public final class app/oreshkov/ktmcpx/extension/DetachedState$Running : app/oreshkov/ktmcpx/extension/DetachedState {
 	public fun <init> (Ljava/util/Map;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;)V
 	public final fun getInputRequests ()Ljava/util/Map;
+	public final fun getStatusMessage ()Ljava/lang/String;
 	public fun toString ()Ljava/lang/String;
 }
 

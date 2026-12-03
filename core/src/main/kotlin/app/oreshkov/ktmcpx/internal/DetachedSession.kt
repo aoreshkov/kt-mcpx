@@ -24,10 +24,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.time.Duration
 
 /** How [DetachedSession.start] came back. */
@@ -45,6 +48,11 @@ internal sealed interface DetachedOutcome {
  * request's stream, and a question becomes an MRTR input request (the call settles, and the session
  * closes). After that the session runs on in [scope], which the bridge owns: notifications are dropped,
  * and a question is held, unanswered, until [DetachedCall.answer] answers it.
+ *
+ * Progress for the call's own token becomes [DetachedState.Running.statusMessage], before and after
+ * detaching. A request without a `progressToken` is forwarded with one the bridge makes up, so a handler
+ * that reports progress only when asked still does; that progress never reaches the request's stream,
+ * which carries only the client's own token.
  */
 internal class DetachedSession(
     private val server: Server,
@@ -73,10 +81,12 @@ internal class DetachedSession(
     private val listChanged = Channel<Unit>(Channel.CONFLATED)
     private val mutableState = MutableStateFlow<DetachedState>(DetachedState.Running(emptyMap()))
     private lateinit var job: Job
+    private lateinit var progressToken: JsonElement
 
     // Guarded by lock.
     private val lock = Any()
     private var detached = false
+    private var statusMessage: String? = null
     private var ending: SyntheticOutcome? = null
     private val asked = LinkedHashMap<String, JsonObject>()
     private val held = LinkedHashMap<String, Held>()
@@ -87,7 +97,8 @@ internal class DetachedSession(
 
     /** Forwards [request] and waits up to [window] for it to settle; see [DetachedOutcome]. */
     suspend fun start(request: JsonObject, window: Duration): DetachedOutcome {
-        job = scope.launch { run(request) }
+        val forwarded = withProgressToken(request)
+        job = scope.launch { run(forwarded) }
         // Also covers a job that never ran because the bridge's scope was already cancelled.
         job.invokeOnCompletion { cause ->
             if (cause != null) {
@@ -188,12 +199,40 @@ internal class DetachedSession(
         if (isDetached) finish(ended(result))
     }
 
+    /** Uses the request's `progressToken`, or adds one of the bridge's own; [progressToken] is the one forwarded. */
+    private fun withProgressToken(request: JsonObject): JsonObject {
+        val params = request.obj("params") ?: JsonObject(emptyMap())
+        val meta = params.obj("_meta") ?: JsonObject(emptyMap())
+        meta["progressToken"]?.let {
+            progressToken = it
+            return request
+        }
+        progressToken = JsonPrimitive("kt-mcpx-progress-${UUID.randomUUID()}")
+        return request.with("params", params.with("_meta", meta.with("progressToken", progressToken)))
+    }
+
     private suspend fun onNotification(notification: JSONRPCNotification) {
         when {
             notification.method == Method.Defined.NotificationsCancelled.value -> dropHeld(notification)
+            notification.method == Method.Defined.NotificationsProgress.value -> onProgress(notification)
             notification.method.endsWith(LIST_CHANGED_SUFFIX) -> listChanged.trySend(Unit)
         }
         if (!isDetached()) relay(notification.toJsonObject())
+    }
+
+    /** Progress for the call's own token sets the status: its `message`, else "`progress` of `total`". */
+    private fun onProgress(notification: JSONRPCNotification) {
+        val params = notification.toJsonObject().obj("params") ?: return
+        if (params["progressToken"] != progressToken) return
+        val progress = (params["progress"] as? JsonPrimitive)?.let(::number)
+        val total = (params["total"] as? JsonPrimitive)?.let(::number)
+        val status = params.string("message")
+            ?: progress?.let { if (total != null) "$it of $total" else it }
+            ?: return
+        synchronized(lock) {
+            statusMessage = status
+            publishHeld()
+        }
     }
 
     private fun onServerRequest(request: JSONRPCRequest): JSONRPCMessage? =
@@ -241,10 +280,10 @@ internal class DetachedSession(
 
     private fun isDetached(): Boolean = synchronized(lock) { detached }
 
-    /** Called under [lock]. */
+    /** Publishes the held questions and the status. Called under [lock]. */
     private fun publishHeld() {
         if (mutableState.value is DetachedState.Ended) return
-        mutableState.value = DetachedState.Running(held.mapValuesTo(LinkedHashMap()) { it.value.inputRequest })
+        mutableState.value = DetachedState.Running(held.mapValuesTo(LinkedHashMap()) { it.value.inputRequest }, statusMessage)
     }
 
     /** Moves to [end] unless the call already ended. */
@@ -255,6 +294,13 @@ internal class DetachedSession(
     }
 
     private companion object {
+        /** A progress number as people write it: `3`, not `3.0`; `null` when it is not a number. */
+        fun number(value: JsonPrimitive): String? {
+            if (value.isString) return null
+            val double = value.content.toDoubleOrNull() ?: return null
+            return if (double % 1.0 == 0.0 && abs(double) < 1e15) double.toLong().toString() else value.content
+        }
+
         val DETACHED_CLIENT_INFO: JsonObject = buildJsonObject {
             put("name", "kt-mcpx-synthetic")
             put("version", "0")

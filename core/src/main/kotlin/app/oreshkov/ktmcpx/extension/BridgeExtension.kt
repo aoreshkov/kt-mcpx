@@ -161,10 +161,17 @@ public interface DetachedCall {
 public sealed interface DetachedState {
     /**
      * The handler is running. [inputRequests] are its unanswered questions as 2026-07-28 input requests,
-     * by key, in the order asked; keys stay unique for the call's lifetime.
+     * by key, in the order asked; keys stay unique for the call's lifetime. [statusMessage] is what its
+     * latest progress notification said (its `message`, else "`progress` of `total`"), or `null` before
+     * the first one.
      */
-    public class Running(public val inputRequests: Map<String, JsonObject>) : DetachedState {
-        override fun toString(): String = "Running(inputRequests=${inputRequests.keys})"
+    public class Running(
+        public val inputRequests: Map<String, JsonObject>,
+        public val statusMessage: String?,
+    ) : DetachedState {
+        public constructor(inputRequests: Map<String, JsonObject>) : this(inputRequests, null)
+
+        override fun toString(): String = "Running(inputRequests=${inputRequests.keys}, statusMessage=$statusMessage)"
     }
 
     /** A final state. */
