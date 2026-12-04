@@ -305,6 +305,22 @@ class TasksTest {
     }
 
     @Test
+    fun `the task limit holds for calls that start together`() = runBlocking {
+        val optional = bridge { maxTasks = 1 }.let { bridge ->
+            List(2) { async { bridge.tool("slow", seconds = 0.5).result } }.awaitAll()
+        }
+        assertEquals(listOf("complete", "task"), optional.map { it.string("resultType") }.sortedBy { it })
+        assertEquals("slept 0.5", optional.single { it.string("resultType") == "complete" }.text)
+
+        val required = bridge { maxTasks = 1 }.let { bridge ->
+            List(2) { async { bridge.tool("required_slow", seconds = 0.5) } }.awaitAll()
+        }
+        val (tasks, refused) = required.partition { "result" in it.message }
+        assertEquals("task", tasks.single().result.string("resultType"))
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, refused.single().code)
+    }
+
+    @Test
     fun `a listen stream with taskIds gets the task as it is, then each change until it ends`() = runBlocking {
         val bridge = bridge()
         val taskId = bridge.tool("confirm").result.string("taskId")!!
@@ -453,6 +469,23 @@ class TasksTest {
         assertEquals("The server no longer starts tasks", required.error["message"]?.jsonPrimitive?.content)
         assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(before)).code, "its tasks are gone")
     }
+
+    @Test
+    fun `a call within its creation window when the bridge closes ends within its request`(): Unit = runBlocking {
+        val bridge = bridge { creationWindow = 300.milliseconds }
+        val optional = async { bridge.tool("slow", seconds = 0.6) }
+        val required = async { bridge.tool("required_slow", seconds = 0.6) }
+        delay(100)
+        bridge.close()
+
+        // It runs on past the window, to its end, instead of becoming a task.
+        val result = withTimeout(5.seconds) { optional.await() }.result
+        assertEquals("complete", result.string("resultType"), result.toString())
+        assertEquals("slept 0.6", result.text)
+        val refused = withTimeout(5.seconds) { required.await() }
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, refused.code, "${refused.message}")
+        assertEquals("The server no longer starts tasks", refused.error["message"]?.jsonPrimitive?.content)
+    }
 }
 
 // --- the server under test ---------------------------------------------------------------------
@@ -462,12 +495,9 @@ private fun server(): Server = Server(
     options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
 ).apply {
     addTool(Tool(name = "plain", inputSchema = ToolSchema())) { text("plain") }
-    taskTool("slow", TaskSupport.Optional) { request ->
-        val seconds = request.arguments?.get("seconds")?.jsonPrimitive?.content?.toDouble() ?: 0.0
-        delay((seconds * 1000).toLong())
-        text("slept $seconds")
-    }
+    taskTool("slow", TaskSupport.Optional) { request -> sleep(request) }
     taskTool("required_fast", TaskSupport.Required) { text("fast") }
+    taskTool("required_slow", TaskSupport.Required) { request -> sleep(request) }
     taskTool("failing", TaskSupport.Required) {
         delay(300)
         CallToolResult(content = listOf(TextContent("it broke")), isError = true)
@@ -520,6 +550,13 @@ private fun Server.taskTool(name: String, support: TaskSupport, handler: suspend
     addTool(Tool(name = name, inputSchema = ToolSchema(), execution = ToolExecution(taskSupport = support)), handler)
 
 private fun text(value: String) = CallToolResult(content = listOf(TextContent(value)))
+
+/** Sleeps for the `seconds` argument (0 when absent) and says so. */
+private suspend fun sleep(request: CallToolRequest): CallToolResult {
+    val seconds = request.arguments?.get("seconds")?.jsonPrimitive?.content?.toDouble() ?: 0.0
+    delay((seconds * 1000).toLong())
+    return text("slept $seconds")
+}
 
 /** Asks one form question and returns the `answer` field. */
 private suspend fun ClientConnection.elicit(message: String, key: String? = null): String? {

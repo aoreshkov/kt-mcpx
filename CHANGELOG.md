@@ -8,6 +8,17 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ## [Unreleased]
 
+### Fixed
+
+- `kt-mcpx-tasks`: calls that started together could make more than `maxTasks` tasks, since each one
+  checked for room before its creation window and took it after. A call now holds its place from the
+  start of its window until it ends or becomes a task.
+- `kt-mcpx-core` and `kt-mcpx-tasks`: `ModernBridge.close()` answered -32603 to a call still within its
+  creation window. Such a call now no longer detaches and ends within its request: an `Optional` tool
+  answers as usual, and a `Required` one gets -32603 "The server no longer starts tasks", as documented.
+- `kt-mcpx-core`: a detached call whose session failed just as its creation window passed stayed
+  `working` until it expired. It now fails with -32603.
+
 ## [0.3.0] - 2026-12-03
 
 Built against Kotlin SDK 0.16, like 0.2.

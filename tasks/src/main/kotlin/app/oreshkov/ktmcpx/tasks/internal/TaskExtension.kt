@@ -45,7 +45,7 @@ internal class TaskExtension(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("kt-mcpx-tasks"))
     private val sweeping = AtomicBoolean(false)
 
-    /** Set by [close], after which no task starts: [toolCall] treats every tool as it does with no room. */
+    /** Set by [close], before the table closes, so that [notStarted] can tell a closed bridge from a full table. */
     @Volatile private var closed = false
 
     override val id: String = ModernTasks.EXTENSION_ID
@@ -90,29 +90,41 @@ internal class TaskExtension(
         if (support != TaskSupport.Optional && support != TaskSupport.Required) return null
         val required = support == TaskSupport.Required
         if (!request.declares(id)) return if (required) missingExtension() else null
-        // A closed bridge can't run a call on past its request, so an Optional tool answers as usual.
-        if (closed) return if (required) ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, "The server no longer starts tasks") else null
-        if (!tasks.hasRoom()) {
-            return if (required) ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, "Too many tasks; try again later") else null
-        }
+        // A closed bridge can't run a call on past its request, and a full table takes no more tasks: an
+        // Optional tool answers as usual, and a Required one gets an error.
+        val slot = tasks.reserve() ?: return if (required) notStarted() else null
         startSweeping()
-        return when (val start = detach.start(config.creationWindow)) {
-            is DetachedStart.Running -> {
-                val task = tasks.create(start.call, request.caller)
-                scope.launch { task.follow(tasks::now) }
-                ExtensionReply.Result(task.created(tasks.now()))
-            }
-            is DetachedStart.Settled -> {
-                val reply = start.reply
-                when {
-                    // An Optional tool that ended in time answers as usual; MRTR questions go out as they are.
-                    !required || (reply is ExtensionReply.Result && reply.resultType == INPUT_REQUIRED) -> reply
-                    // A Required tool always answers with a task, here one that has already ended.
-                    else -> ExtensionReply.Result(tasks.createEnded(endOf(reply), request.caller).created(tasks.now()))
+        try {
+            return when (val start = detach.start(config.creationWindow)) {
+                is DetachedStart.Running -> {
+                    val task = slot.create(start.call, request.caller)
+                    if (task == null) {
+                        // The bridge closed as the call detached.
+                        start.call.cancel()
+                        return notStarted()
+                    }
+                    scope.launch { task.follow(tasks::now) }
+                    ExtensionReply.Result(task.created(tasks.now()))
+                }
+                is DetachedStart.Settled -> {
+                    val reply = start.reply
+                    when {
+                        // An Optional tool that ended in time answers as usual; MRTR questions go out as they are.
+                        !required || (reply is ExtensionReply.Result && reply.resultType == INPUT_REQUIRED) -> reply
+                        // A Required tool always answers with a task, here one that has already ended.
+                        else -> slot.createEnded(endOf(reply), request.caller)?.let { ExtensionReply.Result(it.created(tasks.now())) }
+                            ?: notStarted()
+                    }
                 }
             }
+        } finally {
+            slot.release()
         }
     }
+
+    /** Why a Required tool got no task: the bridge closed, or the table is full. */
+    private fun notStarted(): ExtensionReply.Error =
+        ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, if (closed) "The server no longer starts tasks" else "Too many tasks; try again later")
 
     override val listenFilters: Set<String> = setOf(TASK_IDS)
 
@@ -139,7 +151,7 @@ internal class TaskExtension(
 
     override suspend fun close() {
         closed = true
-        tasks.clear()
+        tasks.close()
         scope.cancel()
     }
 
