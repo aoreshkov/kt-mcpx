@@ -22,6 +22,7 @@ import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequest
 import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestFormParams
 import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestParams
+import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestURLParams
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.ProgressNotification
 import io.modelcontextprotocol.kotlin.sdk.types.ProgressNotificationParams
@@ -33,6 +34,7 @@ import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import io.modelcontextprotocol.kotlin.sdk.types.ToolExecution
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import io.modelcontextprotocol.kotlin.sdk.types.UrlElicitationRequiredException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -222,6 +224,26 @@ class TasksTest {
 
         assertEquals("complete", bridge.call("tasks/update", update(taskId, key to accept("yes"))).result.string("resultType"))
         assertEquals("confirmed: yes", bridge.awaitStatus(taskId, "completed")["result"]!!.jsonObject.text)
+    }
+
+    @Test
+    fun `a task asks for a URL with createElicitation, and throwing UrlElicitationRequiredException fails it`() = runBlocking {
+        val bridge = bridge()
+        val withUrl = buildJsonObject {
+            put("extensions", buildJsonObject { put(ModernTasks.EXTENSION_ID, JsonObject(emptyMap())) })
+            put("elicitation", buildJsonObject { put("url", JsonObject(emptyMap())) })
+        }
+        val asked = bridge.tool("url_ask", capabilities = withUrl).result.string("taskId")!!
+        val (key, inputRequest) = bridge.awaitStatus(asked, "input_required")["inputRequests"]!!.jsonObject.entries.single()
+        assertEquals("url", inputRequest.jsonObject["params"]!!.jsonObject.string("mode"))
+        bridge.call("tasks/update", update(asked, key to buildJsonObject { put("action", "accept") }))
+        assertEquals("action=Accept", bridge.awaitStatus(asked, "completed")["result"]!!.jsonObject.text)
+
+        // The request is gone by the time the handler throws, so nothing can carry the elicitation back.
+        val thrown = bridge.tool("url_throw", capabilities = withUrl).result.string("taskId")!!
+        val error = bridge.awaitStatus(thrown, "failed")["error"]!!.jsonObject
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, error["code"]!!.jsonPrimitive.int)
+        assertTrue("createElicitation" in error.string("message")!!, error.toString())
     }
 
     @Test
@@ -546,6 +568,15 @@ private fun server(): Server = Server(
     taskTool("confirm", TaskSupport.Optional) {
         delay(300)
         text("confirmed: ${elicit("Sure?")}")
+    }
+    taskTool("url_ask", TaskSupport.Optional) {
+        delay(300)
+        val answer = createElicitation(message = "Sign in", elicitationId = "e-1", url = "https://example.com/login")
+        text("action=${answer.action}")
+    }
+    taskTool("url_throw", TaskSupport.Optional) {
+        delay(300)
+        throw UrlElicitationRequiredException(listOf(ElicitRequestURLParams("Authorize", "e-1", "https://example.com/oauth")))
     }
     taskTool("two_questions", TaskSupport.Optional) {
         delay(300)

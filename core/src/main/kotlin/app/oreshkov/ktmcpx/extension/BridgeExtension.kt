@@ -126,7 +126,10 @@ public fun interface Detach {
      * Forwards the call and waits up to [window]. A call that ends within it, or whose handler asks the
      * client something within it, settles exactly as the bridge would answer it (a result, an error, or
      * an MRTR `input_required` result). Otherwise it keeps running, in a scope the bridge owns, and every
-     * later question is held until [DetachedCall.answer] answers it. Once the bridge is closing, the window
+     * later question is held until [DetachedCall.answer] answers it, or until the SDK's request timeout
+     * for it passes (60 s unless the handler passes `RequestOptions(timeout = ...)`) and the question is
+     * dropped. A handler that throws `UrlElicitationRequiredException` after the window
+     * fails the call with -32603. Once the bridge is closing, the window
      * no longer ends: the call settles within its request however long it runs.
      *
      * At most once per request.

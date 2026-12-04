@@ -22,7 +22,11 @@ import kotlin.time.Duration.Companion.seconds
  * one answers with a task that has already ended. If its handler asks the client something in that time,
  * the answer is MRTR's `input_required`, as without tasks. Otherwise the client gets a task
  * (`resultType: "task"`) and the handler runs on: `tasks/get` reports it, a question it asks waits
- * for `tasks/update`, and `tasks/cancel` cancels it. A `subscriptions/listen` stream that names the task in
+ * for `tasks/update`, and `tasks/cancel` cancels it. The SDK gives up on a question after its request
+ * timeout (60 s by default), so pass `RequestOptions(timeout = ...)` to one a person may take longer to
+ * answer. A URL elicitation goes through `createElicitation` too: a `UrlElicitationRequiredException`
+ * thrown once the task has started fails it, since no request is left to carry the elicitation.
+ * A `subscriptions/listen` stream that names the task in
  * `notifications.taskIds` gets `notifications/tasks` with its state, then on every change until it ends.
  * The handler's progress notifications become the task's `statusMessage`; the bridge gives the handler
  * a progress token when the client sent none.

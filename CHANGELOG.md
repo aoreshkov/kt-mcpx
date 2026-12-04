@@ -26,6 +26,20 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   modern request got a parse error. A larger limit than a body can have in memory (`Int.MAX_VALUE - 8`
   bytes) now counts as that, so a body over it gets 413 rather than being cut off. A limit that isn't
   positive throws `IllegalArgumentException` when the route is set up.
+- `kt-mcpx-core`: a detached call (a task) whose handler threw `UrlElicitationRequiredException`
+  failed with a message saying URL elicitations work only on `tools/call`, which it was. The message
+  now says that no request is left to carry the elicitation, and to ask with `createElicitation`.
+
+### Documentation
+
+- The `installTasks` and `Detach.start` KDoc now say what the README already did: the SDK gives up on a
+  question held for `tasks/update` after its request timeout (60 s by default), so pass
+  `RequestOptions(timeout = …)` to questions a person may take longer to answer. The README says how to
+  ask for a URL elicitation within a task.
+- 0.3.0 added `caller` to `ModernBridge.handle` before `onNotification`, and `keepAlive` and `caller` to
+  `dualEra` before its `bridge` lambda, without saying so. A 0.2 call that passed that lambda inside the
+  parentheses by position no longer compiles; pass it by name or as a trailing lambda, as the README
+  does. 0.2 binaries still link. The order stays as it is.
 
 ## [0.3.0] - 2026-12-03
 
