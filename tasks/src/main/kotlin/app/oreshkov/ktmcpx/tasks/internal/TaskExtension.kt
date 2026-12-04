@@ -98,10 +98,12 @@ internal class TaskExtension(
             return when (val start = detach.start(config.creationWindow)) {
                 is DetachedStart.Running -> {
                     val task = slot.create(start.call, request.caller)
-                    if (task == null) {
-                        // The bridge closed as the call detached.
+                    // The bridge closed just as the call detached: closing cancels the detached calls, then
+                    // closes the table, so the call may meet either step. Nothing else cancels a call whose
+                    // task id no one has yet (bar a TTL shorter than this gap).
+                    if (task == null || start.call.state.value is DetachedState.Cancelled) {
                         start.call.cancel()
-                        return notStarted()
+                        return ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, "The server closed as the call became a task, so the call was cancelled")
                     }
                     scope.launch { task.follow(tasks::now) }
                     ExtensionReply.Result(task.created(tasks.now()))
@@ -111,9 +113,10 @@ internal class TaskExtension(
                     when {
                         // An Optional tool that ended in time answers as usual; MRTR questions go out as they are.
                         !required || (reply is ExtensionReply.Result && reply.resultType == INPUT_REQUIRED) -> reply
-                        // A Required tool always answers with a task, here one that has already ended.
+                        // A Required tool answers with a task, here one that has already ended. Once the bridge has
+                        // closed no task can hold the outcome, and the tool has run, so the reply goes out as it is.
                         else -> slot.createEnded(endOf(reply), request.caller)?.let { ExtensionReply.Result(it.created(tasks.now())) }
-                            ?: notStarted()
+                            ?: reply
                     }
                 }
             }
@@ -122,7 +125,7 @@ internal class TaskExtension(
         }
     }
 
-    /** Why a Required tool got no task: the bridge closed, or the table is full. */
+    /** Why a Required tool did not start: the bridge closed, or the table is full. */
     private fun notStarted(): ExtensionReply.Error =
         ExtensionReply.Error(ModernErrorCodes.INTERNAL_ERROR, if (closed) "The server no longer starts tasks" else "Too many tasks; try again later")
 

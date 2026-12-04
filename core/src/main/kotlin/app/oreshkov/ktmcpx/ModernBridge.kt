@@ -253,19 +253,25 @@ public class ModernBridge(
      * one returns, and refuses new ones the same way. Then stops the calls installed extensions kept
      * running past their requests, and closes the extensions. Call it before the server shuts down.
      * Other requests are not affected, and neither is a call still within an extension's window (see
-     * [Detach]): it no longer detaches, and ends within its request.
+     * [Detach]): it no longer detaches, and ends within its request, which with `kt-mcpx-tasks` answers
+     * as without tasks, a `Required` tool's too. A call whose window passes just as closing begins may
+     * still detach; closing cancels it, and with `kt-mcpx-tasks` its request gets -32603. `close()` does
+     * not wait for the calls that end within their requests.
      *
-     * Closing is for good, and closing again does nothing. A closed bridge ends every new listen stream
+     * Closing is for good, and closing again does nothing (it returns at once, even while the first
+     * close is still running). A closed bridge ends every new listen stream
      * at once with its final result, and an extension that keeps calls running can no longer start one:
      * with `kt-mcpx-tasks`, an `Optional` tool answers as usual, within its request, a `Required` one gets
-     * -32603, and the tasks the bridge held are gone. To serve tasks again, create a new bridge.
+     * -32603 without running, and the tasks the bridge held are gone. To serve tasks again, create a new
+     * bridge.
      */
     public suspend fun close() {
-        subscriptions.close()
         val running = synchronized(detachedCalls) {
+            if (closed) return
             closed = true
             detachedCalls.toList()
         }
+        subscriptions.close()
         // First, so that no call detaches while the extensions close.
         running.forEach { it.stopDetaching() }
         extensions.forEach { it.close() }

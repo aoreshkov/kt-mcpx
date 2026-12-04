@@ -106,7 +106,7 @@ internal class DetachedSession(
     suspend fun start(request: JsonObject, window: Duration): DetachedOutcome {
         val forwarded = withProgressToken(request)
         job = scope.launch { run(forwarded) }
-        // Also covers a job that never ran because the bridge's scope was already cancelled.
+        // Also covers a job that never ran because its scope was already cancelled.
         job.invokeOnCompletion { cause ->
             if (cause != null) {
                 val stopped = IllegalStateException("The call stopped before it ended", cause)

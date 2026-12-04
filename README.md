@@ -214,8 +214,9 @@ val bridge = ModernBridge(server) {
   on every request but `tools/call`, so it gets plain results from `Optional` tools and -32021 from
   `Required` ones. Mark a tool `Required` only if no headless client needs it.
 - Tasks live in memory for `ttl` (default 1 h) after they are created, and are lost when the process
-  restarts; a task still running at `ttl` is cancelled. At most `maxTasks` (default 1000) exist at once.
-  Task ids are 128 random bits.
+  restarts; a task still running at `ttl` is cancelled. At most `maxTasks` (default 1000) exist at once,
+  and a call within its creation window counts too, until it ends or becomes a task. Task ids are 128
+  random bits.
 - Behind a load balancer, `tasks/get`, `tasks/update` and `tasks/cancel` must reach the instance that
   created the task: it holds the task and runs its handler. Over HTTP, clients put the task id in the
   `Mcp-Name` header of those requests, but the instance is picked before the id exists, so hashing on
@@ -227,9 +228,10 @@ val bridge = ModernBridge(server) {
   credential: anyone who has it can read the result, answer the task's questions or cancel it. A server
   with several authenticated users must pass `caller`.
 - A task's SDK session stays open, and in `server.sessions`, until the task ends. `bridge.close()`
-  cancels the tasks still running and forgets the rest. After it, no task starts: an `Optional` tool
-  answers as usual, within its request, and a `Required` one gets -32603. `serveDualEraStdio` closes the
-  bridge when stdin ends.
+  cancels the tasks still running and forgets the rest. A call still within its creation window runs to
+  its end within its request instead, and answers as without tasks, a `Required` tool's too. After it,
+  no task starts: an `Optional` tool answers as usual, within its request, and a `Required` one gets
+  -32603 without running. `serveDualEraStdio` closes the bridge when stdin ends.
 - A `subscriptions/listen` stream with `notifications.taskIds` gets `notifications/tasks` for each of
   those tasks: the task as it is when the stream opens, then again on each change until it ends, each
   time what `tasks/get` would answer. A change of `statusMessage` alone is sent at most once per

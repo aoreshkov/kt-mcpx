@@ -6,6 +6,13 @@ import app.oreshkov.ktmcpx.ModernHeaders
 import app.oreshkov.ktmcpx.ModernMetaKeys
 import app.oreshkov.ktmcpx.ModernProtocol
 import app.oreshkov.ktmcpx.ModernReply
+import app.oreshkov.ktmcpx.extension.BridgeExtension
+import app.oreshkov.ktmcpx.extension.Detach
+import app.oreshkov.ktmcpx.extension.DetachedCall
+import app.oreshkov.ktmcpx.extension.DetachedStart
+import app.oreshkov.ktmcpx.extension.ExtensionReply
+import app.oreshkov.ktmcpx.extension.ExtensionRequest
+import app.oreshkov.ktmcpx.extension.KtMcpxExtensionApi
 import app.oreshkov.ktmcpx.tasks.internal.TaskExtension
 import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
 import io.modelcontextprotocol.kotlin.sdk.server.Server
@@ -472,20 +479,50 @@ class TasksTest {
 
     @Test
     fun `a call within its creation window when the bridge closes ends within its request`(): Unit = runBlocking {
-        val bridge = bridge { creationWindow = 300.milliseconds }
-        val optional = async { bridge.tool("slow", seconds = 0.6) }
-        val required = async { bridge.tool("required_slow", seconds = 0.6) }
+        // A wide window, so that a slow first session still leaves the calls within it when the bridge closes.
+        val bridge = bridge { creationWindow = 2.seconds }
+        val calls = listOf("slow", "required_slow").map { name -> async { bridge.tool(name, seconds = 2.5) } }
         delay(100)
         bridge.close()
 
-        // It runs on past the window, to its end, instead of becoming a task.
-        val result = withTimeout(5.seconds) { optional.await() }.result
-        assertEquals("complete", result.string("resultType"), result.toString())
-        assertEquals("slept 0.6", result.text)
-        val refused = withTimeout(5.seconds) { required.await() }
-        assertEquals(ModernErrorCodes.INTERNAL_ERROR, refused.code, "${refused.message}")
-        assertEquals("The server no longer starts tasks", refused.error["message"]?.jsonPrimitive?.content)
+        // Each runs on past the window, to its end, and answers as without tasks: no task can hold its
+        // outcome, and a Required tool has run too, so it gets its result rather than an error.
+        for (call in calls) {
+            val result = withTimeout(10.seconds) { call.await() }.result
+            assertEquals("complete", result.string("resultType"), result.toString())
+            assertEquals("slept 2.5", result.text)
+        }
     }
+
+    @Test
+    fun `a call that detaches just as the bridge closes is cancelled, and its error says so`(): Unit = runBlocking {
+        // Closing cancels the detached calls first and closes the table after: the call may meet either.
+        val moments = mapOf<String, suspend (ModernBridge, DetachedCall) -> Unit>(
+            "the whole close" to { bridge, _ -> bridge.close() },
+            "only its first step" to { _, call -> call.cancel() },
+        )
+        for ((moment, action) in moments) {
+            for (name in listOf("slow", "required_slow")) {
+                lateinit var bridge: ModernBridge
+                val tasks = TaskExtension(TasksConfig().apply { creationWindow = 100.milliseconds })
+                bridge = ModernBridge(server()) { install(AsItDetaches(tasks) { call -> action(bridge, call) }) }
+
+                val reply = withTimeout(5.seconds) { bridge.tool(name, seconds = 1.0) }
+                assertEquals(ModernErrorCodes.INTERNAL_ERROR, reply.code, "$moment, $name: ${reply.message}")
+                assertEquals("The server closed as the call became a task, so the call was cancelled", reply.error["message"]?.jsonPrimitive?.content)
+            }
+        }
+    }
+}
+
+/**
+ * Runs [action] as soon as a call detaches, before [inner] makes it a task: a moment a real `close()`
+ * can only hit by chance.
+ */
+@OptIn(KtMcpxExtensionApi::class)
+private class AsItDetaches(private val inner: BridgeExtension, private val action: suspend (DetachedCall) -> Unit) : BridgeExtension by inner {
+    override suspend fun toolCall(request: ExtensionRequest, tool: Tool?, detach: Detach): ExtensionReply? =
+        inner.toolCall(request, tool) { window -> detach.start(window).also { if (it is DetachedStart.Running) action(it.call) } }
 }
 
 // --- the server under test ---------------------------------------------------------------------
