@@ -23,8 +23,9 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 - `kt-mcpx-core`: calling `ModernBridge.close()` again closed the installed extensions again. It now
   does nothing, as documented.
 - `kt-mcpx-ktor`: `dualEra(maxRequestBodySize = Long.MAX_VALUE)` read every body as empty, so each
-  modern request got a parse error. A limit from 2 GiB up now reads bodies up to 2 GiB, and a limit that
-  isn't positive throws `IllegalArgumentException` when the route is set up.
+  modern request got a parse error. A larger limit than a body can have in memory (`Int.MAX_VALUE - 8`
+  bytes) now counts as that, so a body over it gets 413 rather than being cut off. A limit that isn't
+  positive throws `IllegalArgumentException` when the route is set up.
 
 ## [0.3.0] - 2026-12-03
 
