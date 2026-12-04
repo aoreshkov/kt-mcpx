@@ -30,25 +30,64 @@ internal class TaskTable(
 ) {
     private val tasks = ConcurrentHashMap<String, TaskRecord>()
 
-    /** Whether one more task fits, after dropping the expired ones if needed. */
-    fun hasRoom(): Boolean {
-        if (tasks.size < maxTasks) return true
+    // Tasks are added and slots reserved under lock, so that together they never pass maxTasks.
+    private val lock = Any()
+    private var reserved = 0
+    private var closed = false
+
+    /**
+     * A place for one more task, held until a task takes it or it is released; `null` when the table is
+     * full (after dropping the expired tasks) or closed. Reserved before a call starts, so that calls
+     * starting together never make more than `maxTasks` tasks.
+     */
+    fun reserve(): Slot? = tryReserve() ?: run {
         sweep()
-        return tasks.size < maxTasks
+        tryReserve()
     }
 
-    /** A task for a call that is still running, created by [owner] (the request's caller). */
-    fun create(call: DetachedCall, owner: String?): TaskRecord =
-        add { id, now -> TaskRecord(id, owner, now, ttl, pollInterval, call, null) }
+    private fun tryReserve(): Slot? = synchronized(lock) {
+        if (closed || tasks.size + reserved >= maxTasks) {
+            null
+        } else {
+            reserved++
+            Slot()
+        }
+    }
 
-    /** A task that has already ended, created by [owner]. */
-    fun createEnded(end: DetachedState.Ended, owner: String?): TaskRecord =
-        add { id, now -> TaskRecord(id, owner, now, ttl, pollInterval, null, end) }
+    /** One reserved place in the table: it makes at most one task, and is given back otherwise. */
+    inner class Slot {
+        private var held = true // Guarded by lock.
 
-    private fun add(make: (String, Instant) -> TaskRecord): TaskRecord {
-        while (true) {
-            val record = make(newTaskId(), now())
-            if (tasks.putIfAbsent(record.id, record) == null) return record
+        /** A task for a call that is still running, created by [owner] (the request's caller); `null` once the table has closed. */
+        fun create(call: DetachedCall, owner: String?): TaskRecord? =
+            add { id, now -> TaskRecord(id, owner, now, ttl, pollInterval, call, null) }
+
+        /** A task that has already ended, created by [owner]; `null` once the table has closed. */
+        fun createEnded(end: DetachedState.Ended, owner: String?): TaskRecord? =
+            add { id, now -> TaskRecord(id, owner, now, ttl, pollInterval, null, end) }
+
+        /** Gives the place back, unless a task took it. */
+        fun release() {
+            synchronized(lock) { free() }
+        }
+
+        /** Whether the place was still held; frees it. Called under [lock]. */
+        private fun free(): Boolean {
+            if (!held) return false
+            held = false
+            reserved--
+            return true
+        }
+
+        private fun add(make: (String, Instant) -> TaskRecord): TaskRecord? {
+            synchronized(lock) {
+                check(free()) { "A slot makes one task at most" }
+                if (closed) return null
+                while (true) {
+                    val record = make(newTaskId(), now())
+                    if (tasks.putIfAbsent(record.id, record) == null) return record
+                }
+            }
         }
     }
 
@@ -73,8 +112,9 @@ internal class TaskTable(
         tasks.values.filter { it.isExpired(now) }.forEach(::expire)
     }
 
-    /** Cancels every task still running and forgets them all. */
-    fun clear() {
+    /** Cancels every task still running, forgets them all, and makes no more. */
+    fun close() {
+        synchronized(lock) { closed = true }
         tasks.values.forEach { it.cancel() }
         tasks.clear()
     }

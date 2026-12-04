@@ -54,7 +54,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -100,8 +99,12 @@ public class ModernBridge(
     private val extensionNameFields: Map<String, String?> = extensions.fold(emptyMap()) { all, extension -> all + extension.methods }
     private val advertisedExtensions = JsonObject(extensions.associate { it.id to it.settings })
 
-    /** Where calls that outlive their request run (see [Detach]); cancelled by [close]. */
+    /** Where calls that may outlive their request run (see [Detach]). */
     private val detachedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("kt-mcpx-detached"))
+
+    /** The calls running in [detachedScope], so that [close] can stop them. Guarded by itself, as is [closed]. */
+    private val detachedCalls = mutableSetOf<DetachedSession>()
+    private var closed = false
 
     /** Settings of a [ModernBridge]. */
     public class Config internal constructor() {
@@ -247,18 +250,31 @@ public class ModernBridge(
 
     /**
      * Ends every open `subscriptions/listen` stream with its final result, so each [handle] call serving
-     * one returns, and refuses new ones the same way. Then closes the installed extensions and stops
-     * the calls they kept running. Call it before the server shuts down. Other requests are not affected.
+     * one returns, and refuses new ones the same way. Then stops the calls installed extensions kept
+     * running past their requests, and closes the extensions. Call it before the server shuts down.
+     * Other requests are not affected, and neither is a call still within an extension's window (see
+     * [Detach]): it no longer detaches, and ends within its request, which with `kt-mcpx-tasks` answers
+     * as without tasks, a `Required` tool's too. A call whose window passes just as closing begins may
+     * still detach; closing cancels it, and with `kt-mcpx-tasks` its request gets -32603. `close()` does
+     * not wait for the calls that end within their requests.
      *
-     * Closing is for good, and closing again does nothing. A closed bridge ends every new listen stream
+     * Closing is for good, and closing again does nothing (it returns at once, even while the first
+     * close is still running). A closed bridge ends every new listen stream
      * at once with its final result, and an extension that keeps calls running can no longer start one:
      * with `kt-mcpx-tasks`, an `Optional` tool answers as usual, within its request, a `Required` one gets
-     * -32603, and the tasks the bridge held are gone. To serve tasks again, create a new bridge.
+     * -32603 without running, and the tasks the bridge held are gone. To serve tasks again, create a new
+     * bridge.
      */
     public suspend fun close() {
+        val running = synchronized(detachedCalls) {
+            if (closed) return
+            closed = true
+            detachedCalls.toList()
+        }
         subscriptions.close()
+        // First, so that no call detaches while the extensions close.
+        running.forEach { it.stopDetaching() }
         extensions.forEach { it.close() }
-        detachedScope.cancel()
     }
 
     /**
@@ -361,7 +377,7 @@ public class ModernBridge(
         is ExtensionReply.Error -> response(rpcError(request.id, reply.code, reply.message, reply.data))
     }
 
-    /** [Detach] for one `tools/call`: a [DetachedSession] in [detachedScope]. */
+    /** [Detach] for one `tools/call`: a [DetachedSession] in [detachedScope], which never detaches once the bridge is closed. */
     private inner class DetachOnce(
         private val request: ValidRequest,
         private val round: InputRound,
@@ -381,7 +397,10 @@ public class ModernBridge(
                 decide = { serverRequest -> decide(serverRequest, request, round) },
                 relay = relay,
                 ended = { ended(it, request) },
+                onDone = { done -> synchronized(detachedCalls) { detachedCalls -= done } },
             )
+            val bridgeOpen = synchronized(detachedCalls) { !closed && detachedCalls.add(session) }
+            if (!bridgeOpen) session.stopDetaching()
             return when (val outcome = session.start(forwardedRequest(request), window)) {
                 is DetachedOutcome.Running -> DetachedStart.Running(outcome.call)
                 is DetachedOutcome.Settled -> {

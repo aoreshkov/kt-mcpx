@@ -6,6 +6,13 @@ import app.oreshkov.ktmcpx.ModernHeaders
 import app.oreshkov.ktmcpx.ModernMetaKeys
 import app.oreshkov.ktmcpx.ModernProtocol
 import app.oreshkov.ktmcpx.ModernReply
+import app.oreshkov.ktmcpx.extension.BridgeExtension
+import app.oreshkov.ktmcpx.extension.Detach
+import app.oreshkov.ktmcpx.extension.DetachedCall
+import app.oreshkov.ktmcpx.extension.DetachedStart
+import app.oreshkov.ktmcpx.extension.ExtensionReply
+import app.oreshkov.ktmcpx.extension.ExtensionRequest
+import app.oreshkov.ktmcpx.extension.KtMcpxExtensionApi
 import app.oreshkov.ktmcpx.tasks.internal.TaskExtension
 import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
 import io.modelcontextprotocol.kotlin.sdk.server.Server
@@ -305,6 +312,22 @@ class TasksTest {
     }
 
     @Test
+    fun `the task limit holds for calls that start together`() = runBlocking {
+        val optional = bridge { maxTasks = 1 }.let { bridge ->
+            List(2) { async { bridge.tool("slow", seconds = 0.5).result } }.awaitAll()
+        }
+        assertEquals(listOf("complete", "task"), optional.map { it.string("resultType") }.sortedBy { it })
+        assertEquals("slept 0.5", optional.single { it.string("resultType") == "complete" }.text)
+
+        val required = bridge { maxTasks = 1 }.let { bridge ->
+            List(2) { async { bridge.tool("required_slow", seconds = 0.5) } }.awaitAll()
+        }
+        val (tasks, refused) = required.partition { "result" in it.message }
+        assertEquals("task", tasks.single().result.string("resultType"))
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, refused.single().code)
+    }
+
+    @Test
     fun `a listen stream with taskIds gets the task as it is, then each change until it ends`() = runBlocking {
         val bridge = bridge()
         val taskId = bridge.tool("confirm").result.string("taskId")!!
@@ -453,6 +476,53 @@ class TasksTest {
         assertEquals("The server no longer starts tasks", required.error["message"]?.jsonPrimitive?.content)
         assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(before)).code, "its tasks are gone")
     }
+
+    @Test
+    fun `a call within its creation window when the bridge closes ends within its request`(): Unit = runBlocking {
+        // A wide window, so that a slow first session still leaves the calls within it when the bridge closes.
+        val bridge = bridge { creationWindow = 2.seconds }
+        val calls = listOf("slow", "required_slow").map { name -> async { bridge.tool(name, seconds = 2.5) } }
+        delay(100)
+        bridge.close()
+
+        // Each runs on past the window, to its end, and answers as without tasks: no task can hold its
+        // outcome, and a Required tool has run too, so it gets its result rather than an error.
+        for (call in calls) {
+            val result = withTimeout(10.seconds) { call.await() }.result
+            assertEquals("complete", result.string("resultType"), result.toString())
+            assertEquals("slept 2.5", result.text)
+        }
+    }
+
+    @Test
+    fun `a call that detaches just as the bridge closes is cancelled, and its error says so`(): Unit = runBlocking {
+        // Closing cancels the detached calls first and closes the table after: the call may meet either.
+        val moments = mapOf<String, suspend (ModernBridge, DetachedCall) -> Unit>(
+            "the whole close" to { bridge, _ -> bridge.close() },
+            "only its first step" to { _, call -> call.cancel() },
+        )
+        for ((moment, action) in moments) {
+            for (name in listOf("slow", "required_slow")) {
+                lateinit var bridge: ModernBridge
+                val tasks = TaskExtension(TasksConfig().apply { creationWindow = 100.milliseconds })
+                bridge = ModernBridge(server()) { install(AsItDetaches(tasks) { call -> action(bridge, call) }) }
+
+                val reply = withTimeout(5.seconds) { bridge.tool(name, seconds = 1.0) }
+                assertEquals(ModernErrorCodes.INTERNAL_ERROR, reply.code, "$moment, $name: ${reply.message}")
+                assertEquals("The server closed as the call became a task, so the call was cancelled", reply.error["message"]?.jsonPrimitive?.content)
+            }
+        }
+    }
+}
+
+/**
+ * Runs [action] as soon as a call detaches, before [inner] makes it a task: a moment a real `close()`
+ * can only hit by chance.
+ */
+@OptIn(KtMcpxExtensionApi::class)
+private class AsItDetaches(private val inner: BridgeExtension, private val action: suspend (DetachedCall) -> Unit) : BridgeExtension by inner {
+    override suspend fun toolCall(request: ExtensionRequest, tool: Tool?, detach: Detach): ExtensionReply? =
+        inner.toolCall(request, tool) { window -> detach.start(window).also { if (it is DetachedStart.Running) action(it.call) } }
 }
 
 // --- the server under test ---------------------------------------------------------------------
@@ -462,12 +532,9 @@ private fun server(): Server = Server(
     options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
 ).apply {
     addTool(Tool(name = "plain", inputSchema = ToolSchema())) { text("plain") }
-    taskTool("slow", TaskSupport.Optional) { request ->
-        val seconds = request.arguments?.get("seconds")?.jsonPrimitive?.content?.toDouble() ?: 0.0
-        delay((seconds * 1000).toLong())
-        text("slept $seconds")
-    }
+    taskTool("slow", TaskSupport.Optional) { request -> sleep(request) }
     taskTool("required_fast", TaskSupport.Required) { text("fast") }
+    taskTool("required_slow", TaskSupport.Required) { request -> sleep(request) }
     taskTool("failing", TaskSupport.Required) {
         delay(300)
         CallToolResult(content = listOf(TextContent("it broke")), isError = true)
@@ -520,6 +587,13 @@ private fun Server.taskTool(name: String, support: TaskSupport, handler: suspend
     addTool(Tool(name = name, inputSchema = ToolSchema(), execution = ToolExecution(taskSupport = support)), handler)
 
 private fun text(value: String) = CallToolResult(content = listOf(TextContent(value)))
+
+/** Sleeps for the `seconds` argument (0 when absent) and says so. */
+private suspend fun sleep(request: CallToolRequest): CallToolResult {
+    val seconds = request.arguments?.get("seconds")?.jsonPrimitive?.content?.toDouble() ?: 0.0
+    delay((seconds * 1000).toLong())
+    return text("slept $seconds")
+}
 
 /** Asks one form question and returns the `answer` field. */
 private suspend fun ClientConnection.elicit(message: String, key: String? = null): String? {

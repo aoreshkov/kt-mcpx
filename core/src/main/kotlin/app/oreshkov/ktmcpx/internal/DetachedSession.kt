@@ -4,6 +4,7 @@ import app.oreshkov.ktmcpx.ModernErrorCodes
 import app.oreshkov.ktmcpx.extension.DetachedCall
 import app.oreshkov.ktmcpx.extension.DetachedState
 import io.modelcontextprotocol.kotlin.sdk.server.Server
+import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCMessage
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCNotification
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
@@ -47,7 +48,8 @@ internal sealed interface DetachedOutcome {
  * Until the creation window passes, it behaves like a [SyntheticSession]: notifications go to the
  * request's stream, and a question becomes an MRTR input request (the call settles, and the session
  * closes). After that the session runs on in [scope], which the bridge owns: notifications are dropped,
- * and a question is held, unanswered, until [DetachedCall.answer] answers it.
+ * and a question is held, unanswered, until [DetachedCall.answer] answers it. Once the bridge is closing
+ * ([stopDetaching]), the window no longer ends: the call stays a [SyntheticSession] to its end.
  *
  * Progress for the call's own token becomes [DetachedState.Running.statusMessage], before and after
  * detaching. A request without a `progressToken` is forwarded with one the bridge makes up, so a handler
@@ -67,6 +69,10 @@ internal class DetachedSession(
     private val relay: suspend (JsonObject) -> Unit,
     /** The final state of a call that detached, from how it ended. */
     private val ended: (SyntheticOutcome) -> DetachedState.Ended,
+    /** Called once the call has stopped running, however it ended. */
+    private val onDone: (DetachedSession) -> Unit = {},
+    /** Opens the call's SDK session; tests replace it to make the call fail at a chosen moment. */
+    private val openSession: suspend (InMemoryServerTransport) -> ServerSession = { server.createSession(it) },
 ) : DetachedCall {
     private val forwardedId = RequestId("kt-mcpx-request-${UUID.randomUUID()}")
     private val transport = InMemoryServerTransport(
@@ -86,6 +92,7 @@ internal class DetachedSession(
     // Guarded by lock.
     private val lock = Any()
     private var detached = false
+    private var noDetach = false
     private var statusMessage: String? = null
     private var ending: SyntheticOutcome? = null
     private val asked = LinkedHashMap<String, JsonObject>()
@@ -99,7 +106,7 @@ internal class DetachedSession(
     suspend fun start(request: JsonObject, window: Duration): DetachedOutcome {
         val forwarded = withProgressToken(request)
         job = scope.launch { run(forwarded) }
-        // Also covers a job that never ran because the bridge's scope was already cancelled.
+        // Also covers a job that never ran because its scope was already cancelled.
         job.invokeOnCompletion { cause ->
             if (cause != null) {
                 val stopped = IllegalStateException("The call stopped before it ended", cause)
@@ -107,6 +114,7 @@ internal class DetachedSession(
                 outcome.completeExceptionally(stopped)
                 finish(DetachedState.Cancelled)
             }
+            onDone(this)
         }
         try {
             return coroutineScope { settleOrDetach(window) }
@@ -134,7 +142,7 @@ internal class DetachedSession(
         if (settled == null) {
             var endedMeanwhile: SyntheticOutcome? = null
             val detaching = synchronized(lock) {
-                if (asked.isEmpty()) {
+                if (asked.isEmpty() && !noDetach) {
                     detached = true
                     endedMeanwhile = ending
                 }
@@ -157,7 +165,7 @@ internal class DetachedSession(
         val registries = Registries(server)
         var capabilities: JsonObject? = null
         try {
-            val session = server.createSession(transport)
+            val session = openSession(transport)
             try {
                 val initializeResult = transport.initializeSession(clientCapabilities, clientInfo ?: DETACHED_CLIENT_INFO)
                 capabilities = initializeResult.obj("capabilities")
@@ -174,10 +182,21 @@ internal class DetachedSession(
         } catch (e: Exception) {
             initialized.completeExceptionally(e)
             outcome.completeExceptionally(e)
-            if (isDetached()) {
-                finish(DetachedState.Failed(errorObject(ModernErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message ?: e::class.simpleName}")))
-            }
+            fail(SyntheticOutcome.Aborted(errorObject(ModernErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message ?: e::class.simpleName}")))
         }
+    }
+
+    /**
+     * Records a failure as how the call ended, unless it had already ended (closing the session can
+     * fail after the answer). Like [end], under [lock], so a call detaching at the same moment sees it.
+     */
+    private fun fail(failure: SyntheticOutcome) {
+        val isDetached = synchronized(lock) {
+            if (ending != null) return
+            ending = failure
+            detached
+        }
+        if (isDetached) finish(ended(failure))
     }
 
     private suspend fun forward(request: JsonObject): SyntheticOutcome = coroutineScope {
@@ -268,6 +287,18 @@ internal class DetachedSession(
     override fun cancel() {
         finish(DetachedState.Cancelled)
         job.cancel()
+    }
+
+    /**
+     * The bridge is closing: a call that already detached is cancelled, and one still in its window
+     * never detaches, so it settles within its request however long it runs. Also before [start].
+     */
+    fun stopDetaching() {
+        val wasDetached = synchronized(lock) {
+            noDetach = true
+            detached
+        }
+        if (wasDetached) cancel()
     }
 
     /** The SDK gave up on a question (its own request timeout), so it no longer waits for an answer. */

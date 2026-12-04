@@ -82,8 +82,9 @@ public class TasksConfig internal constructor() {
         }
 
     /**
-     * How many tasks may exist at once, ended ones included until they expire. Past it, an `Optional`
-     * tool answers without a task, and a `Required` one gets -32603.
+     * How many tasks may exist at once, ended ones included until they expire. A call within its
+     * [creationWindow] holds a place too, until it ends or becomes a task. Past it, an `Optional` tool
+     * answers without a task, and a `Required` one gets -32603.
      */
     public var maxTasks: Int = 1_000
         set(value) {
