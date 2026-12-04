@@ -56,6 +56,9 @@ public const val DEFAULT_MAX_REQUEST_BODY_SIZE: Long = 4L * 1024 * 1024
  * POSTs, `initialize`, GET streams, DELETE) still reaches the SDK route registered there, in either
  * registration order. The match reads headers only, never the body.
  *
+ * A body over [maxRequestBodySize] bytes, which must be positive, gets 413. Bodies are read into memory,
+ * so no limit lets one past 2 GiB.
+ *
  * Host and Origin checks: an SDK route on the same [path] installs its `DnsRebindingProtection` on the
  * shared `route(path)` node, which covers this route too. For a path with no SDK route, install
  * `DnsRebindingProtection` on `route(path)` yourself.
@@ -83,6 +86,7 @@ public fun Route.dualEra(
     caller: suspend RoutingContext.() -> String? = { null },
     bridge: suspend RoutingContext.() -> ModernBridge,
 ): Route {
+    require(maxRequestBodySize > 0) { "maxRequestBodySize must be positive, got $maxRequestBodySize" }
     require(keepAlive.isPositive()) { "keepAlive must be positive, got $keepAlive" }
     return route(path) {
         createChild(ModernRequestSelector).post {
@@ -282,8 +286,10 @@ private fun paramHeaders(headers: Headers): Map<String, String> = buildMap {
 private suspend fun RoutingContext.readBody(limit: Long): String? {
     val declared = call.request.contentLength()
     if (declared != null && declared > limit) return null
-    // Ktor 3.5 (what the SDK brings) reads at most an Int; a ByteArray can't hold more anyway.
-    val bytes = call.receiveChannel().readBuffer((limit + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).readByteArray()
+    // One byte past the limit tells a body over it. Ktor 3.5 (what the SDK brings) reads at most an Int,
+    // and a ByteArray can't hold more anyway; testing before adding keeps Long.MAX_VALUE from overflowing.
+    val readLimit = if (limit >= Int.MAX_VALUE) Int.MAX_VALUE else (limit + 1).toInt()
+    val bytes = call.receiveChannel().readBuffer(readLimit).readByteArray()
     return if (bytes.size > limit) null else bytes.decodeToString()
 }
 

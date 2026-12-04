@@ -41,6 +41,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -309,5 +310,31 @@ class DualEraTest {
 
         assertEquals(413, response.status)
         assertEquals(ModernErrorCodes.INVALID_REQUEST, response.errorCode)
+    }
+
+    @Test
+    fun `the largest body limit still reads the body`() = testApplication {
+        application {
+            val bridge = ModernBridge(fixtureServer())
+            routing { dualEra("/mcp", maxRequestBodySize = Long.MAX_VALUE) { bridge } }
+        }
+
+        val response = modernClient().send("tools/list")
+
+        assertEquals(200, response.status)
+        assertTrue(response.result!!.containsKey("tools"), response.toString())
+    }
+
+    @Test
+    fun `a body limit that is not positive is refused`() {
+        for (limit in listOf(0L, -1L)) {
+            val failure = assertFailsWith<IllegalArgumentException> {
+                testApplication {
+                    routing { dualEra("/mcp", maxRequestBodySize = limit) { ModernBridge(fixtureServer()) } }
+                    startApplication()
+                }
+            }
+            assertEquals("maxRequestBodySize must be positive, got $limit", failure.message)
+        }
     }
 }
