@@ -85,10 +85,14 @@ internal fun inputRequiredResult(inputRequests: Map<String, JsonObject>, request
  * or `null` when [error] is something else or carries none.
  */
 internal fun urlElicitationsIn(error: JsonObject): List<JsonObject>? {
-    if ((error["code"] as? JsonPrimitive)?.intOrNull != LEGACY_URL_ELICITATION_REQUIRED) return null
+    if (!isUrlElicitationRequired(error)) return null
     val elicitations = (error.obj("data")?.get("elicitations") as? JsonArray)?.filterIsInstance<JsonObject>()
     return elicitations?.takeIf { it.isNotEmpty() }
 }
+
+/** Whether [error] is the SDK's -32042: a handler threw `UrlElicitationRequiredException`. */
+internal fun isUrlElicitationRequired(error: JsonObject): Boolean =
+    (error["code"] as? JsonPrimitive)?.intOrNull == LEGACY_URL_ELICITATION_REQUIRED
 
 /** An SDK error object with the codes 2026-07-28 retired replaced. */
 internal fun modernError(error: JsonObject): JsonObject {

@@ -199,6 +199,10 @@ val bridge = ModernBridge(server) {
   question asked later makes the task `input_required`, and the handler waits until the client answers
   with `tasks/update`. The SDK gives up on a question after its request timeout (60 s by default), so
   pass `RequestOptions(timeout = …)` to questions a person may take longer to answer.
+- Within a task, ask for a URL elicitation with `createElicitation(ElicitRequest(ElicitRequestURLParams(…)))`,
+  which waits for `tasks/update` like any other question. Throwing `UrlElicitationRequiredException`
+  works only within the creation window: once the call is a task, no request is left to carry the
+  elicitation, so the task fails with -32603.
 - `tasks/get` reports the status and inlines the open questions, the result (a tool error is still
   `completed`, with `isError`) or the JSON-RPC error (`failed`). `tasks/cancel` cancels the handler.
 - The handler's progress becomes the task's `statusMessage`: the latest notification's `message`, or

@@ -36,6 +36,7 @@ import app.oreshkov.ktmcpx.internal.errorObject
 import app.oreshkov.ktmcpx.internal.httpStatusFor
 import app.oreshkov.ktmcpx.internal.inputRequestOf
 import app.oreshkov.ktmcpx.internal.inputRequiredResult
+import app.oreshkov.ktmcpx.internal.isUrlElicitationRequired
 import app.oreshkov.ktmcpx.internal.missingCapabilityIn
 import app.oreshkov.ktmcpx.internal.modernError
 import app.oreshkov.ktmcpx.internal.modernResult
@@ -424,6 +425,7 @@ public class ModernBridge(
     /**
      * How a detached call ended, from the session's answer: errors as their 2026-07-28 codes, an SDK
      * missing-capability result as -32021. Questions are held after detaching, so it never ends needing input.
+     * A `UrlElicitationRequiredException` can't become one: the request that could carry it has been answered.
      */
     private fun ended(outcome: SyntheticOutcome, request: ValidRequest): DetachedState.Ended = when (outcome) {
         is SyntheticOutcome.Aborted -> DetachedState.Failed(outcome.error)
@@ -434,6 +436,13 @@ public class ModernBridge(
             val error = message.obj("error")
             when {
                 missing != null -> DetachedState.Failed(missing.error())
+                error != null && isUrlElicitationRequired(error) -> DetachedState.Failed(
+                    errorObject(
+                        ModernErrorCodes.INTERNAL_ERROR,
+                        "The handler threw UrlElicitationRequiredException after the call outlived its request; " +
+                            "it can ask for a URL elicitation with createElicitation instead",
+                    ),
+                )
                 error != null -> DetachedState.Failed(modernError(error))
                 else -> DetachedState.Completed(message.obj("result") ?: EMPTY_OBJECT)
             }
