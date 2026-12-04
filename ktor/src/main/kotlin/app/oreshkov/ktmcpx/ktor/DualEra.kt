@@ -56,6 +56,10 @@ public const val DEFAULT_MAX_REQUEST_BODY_SIZE: Long = 4L * 1024 * 1024
  * POSTs, `initialize`, GET streams, DELETE) still reaches the SDK route registered there, in either
  * registration order. The match reads headers only, never the body.
  *
+ * A body over [maxRequestBodySize] bytes, which must be positive, gets 413. Bodies are read into memory,
+ * so a larger limit counts as just under 2 GiB (`Int.MAX_VALUE - 8` bytes), and a body over that gets
+ * 413 too.
+ *
  * Host and Origin checks: an SDK route on the same [path] installs its `DnsRebindingProtection` on the
  * shared `route(path)` node, which covers this route too. For a path with no SDK route, install
  * `DnsRebindingProtection` on `route(path)` yourself.
@@ -83,6 +87,7 @@ public fun Route.dualEra(
     caller: suspend RoutingContext.() -> String? = { null },
     bridge: suspend RoutingContext.() -> ModernBridge,
 ): Route {
+    require(maxRequestBodySize > 0) { "maxRequestBodySize must be positive, got $maxRequestBodySize" }
     require(keepAlive.isPositive()) { "keepAlive must be positive, got $keepAlive" }
     return route(path) {
         createChild(ModernRequestSelector).post {
@@ -163,9 +168,10 @@ internal object ModernRequestSelector : RouteSelector() {
 }
 
 private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestBodySize: Long, keepAlive: Duration, caller: String?) {
-    val body = readBody(maxRequestBodySize) ?: run {
+    val limit = maxRequestBodySize.coerceAtMost(MAX_BODY_SIZE)
+    val body = readBody(limit) ?: run {
         call.respondText(
-            tooLarge(maxRequestBodySize).toString(),
+            tooLarge(limit).toString(),
             ContentType.Application.Json,
             HttpStatusCode.PayloadTooLarge,
         )
@@ -278,12 +284,19 @@ private fun paramHeaders(headers: Headers): Map<String, String> = buildMap {
     }
 }
 
-/** The body as UTF-8 text, or `null` when it is larger than [limit]. */
+/**
+ * The largest body [dualEra] reads, whatever its limit: the body is read into one `ByteArray`, and a JVM
+ * array can't be much longer (the JDK's own soft maximum, `ArraysSupport.SOFT_MAX_ARRAY_LENGTH`).
+ */
+private const val MAX_BODY_SIZE: Long = Int.MAX_VALUE - 8L
+
+/** The body as UTF-8 text, or `null` when it is larger than [limit], which is at most [MAX_BODY_SIZE]. */
 private suspend fun RoutingContext.readBody(limit: Long): String? {
     val declared = call.request.contentLength()
     if (declared != null && declared > limit) return null
-    // Ktor 3.5 (what the SDK brings) reads at most an Int; a ByteArray can't hold more anyway.
-    val bytes = call.receiveChannel().readBuffer((limit + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).readByteArray()
+    // One byte past the limit tells a body over it; with the limit capped, that still fits an Int, which
+    // is all Ktor 3.5 (what the SDK brings) reads at once.
+    val bytes = call.receiveChannel().readBuffer((limit + 1).toInt()).readByteArray()
     return if (bytes.size > limit) null else bytes.decodeToString()
 }
 
