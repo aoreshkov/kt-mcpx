@@ -30,7 +30,8 @@ credentials.
 ## Cutting a release
 
 1. `gradle.properties`: set `version` to the release version (no `-SNAPSHOT`), and the installation
-   snippet in `README.md` and its compatibility table to the same version.
+   snippet in `README.md` and its compatibility table to the same version. For a new minor version,
+   also update the supported-versions table in `SECURITY.md`.
 2. `CHANGELOG.md`: move the `Unreleased` entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading dated the
    day you tag, leaving `## [Unreleased]` empty above it, and update the link references at the bottom.
    That section becomes the release notes.
@@ -38,6 +39,14 @@ credentials.
    README), and the runtime classpath of each published module
    (`./gradlew :kt-mcpx-core:dependencies --configuration runtimeClasspath`, and the same for the
    others): nothing beyond the SDK, Ktor, kotlinx and the other kt-mcpx modules.
+   Then check the Kotlin floor the README states: run `./gradlew stage`, and compile a scratch project
+   outside the repository that applies `kotlin("jvm")` at that floor version (and, for contrast, at
+   the release below it), takes all five modules from `maven(uri("<repo>/build/staging-repository"))`
+   (not `mavenLocal()`, which would keep untagged release artifacts), and has one file that builds a
+   `ModernBridge` with `installTasks()`. It has to compile at the floor. When the release below it
+   compiles too, the floor can be lowered; when the floor fails, which happens when a bump of `kotlin`
+   in the version catalog or of the SDK brings a newer kotlin-stdlib, raise the floor in the README
+   and `CONTRIBUTING.md`.
 4. Merge these changes to `main`, then tag the merged commit and push only the tag:
 
    ```shell

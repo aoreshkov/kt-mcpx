@@ -19,8 +19,9 @@ it isn't installed.
 ./gradlew publishToMavenLocal
 ```
 
-Every module emits JVM 17 bytecode for Kotlin 2.2 or newer, treats warnings as errors, and uses
-explicit API mode.
+Every module emits JVM 17 bytecode with Kotlin language/API 2.2, treats warnings as errors, and uses
+explicit API mode. Consumers need Kotlin 2.3 or newer, because kt-mcpx and the SDK bring
+kotlin-stdlib 2.4: bumping `kotlin` in the version catalog or the SDK can raise that floor.
 
 ## Conformance
 

@@ -10,7 +10,6 @@ description = "Stdio transport for kt-mcpx: MCP 2026-07-28 and legacy messages o
 dependencies {
     api(project(":kt-mcpx-core"))
     api(libs.kotlinx.io.core)
-    implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(project(":fixture-server"))
     testImplementation(project(":kt-mcpx-testing"))

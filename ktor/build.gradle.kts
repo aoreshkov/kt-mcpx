@@ -9,7 +9,6 @@ description = "Ktor routing for kt-mcpx: MCP 2026-07-28 POSTs and the SDK's lega
 dependencies {
     api(project(":kt-mcpx-core"))
     api(libs.ktor.server.core)
-    implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(project(":kt-mcpx-testing"))
     testImplementation(project(":fixture-server"))
