@@ -29,6 +29,13 @@ internal const val LISTEN_METHOD: String = "subscriptions/listen"
 internal const val SUBSCRIPTION_ID: String = "io.modelcontextprotocol/subscriptionId"
 
 /**
+ * How many notifications one `subscriptions/listen` stream holds for a client that is not reading. A
+ * notification that finds the buffer full ends the stream instead of being dropped: the client lists
+ * again when it listens again, so it never quietly misses one.
+ */
+internal const val LISTEN_BUFFER: Int = 1024
+
+/**
  * A `SubscriptionFilter` (SEP-2575): the notification types one `subscriptions/listen` stream opted
  * into. Each type is opt-in; anything not named is never sent on the stream.
  */
@@ -114,21 +121,31 @@ internal class SubscriptionHub(private val server: Server) {
     }
 
     /**
-     * One open `subscriptions/listen` stream. [events] closes when the bridge shuts the stream down; the
-     * [invokeOnClose] actions run once the stream is unregistered.
+     * One open `subscriptions/listen` stream. [events] closes when the bridge shuts the stream down, or
+     * when a notification finds it holding [LISTEN_BUFFER] already; the [invokeOnClose] actions run once
+     * the stream is unregistered.
      */
     class Stream(val filter: SubscriptionFilter, val id: JsonElement, val serverInfo: JsonObject?) : ListenStream {
-        val events: Channel<JsonObject> = Channel(Channel.UNLIMITED)
+        val events: Channel<JsonObject> = Channel(LISTEN_BUFFER)
         private val closeActions = mutableListOf<() -> Unit>()
         private var ended = false
 
-        override fun send(method: String, params: JsonObject): Boolean {
-            val notification = buildJsonObject {
+        override fun send(method: String, params: JsonObject): Boolean = offer(
+            buildJsonObject {
                 put("jsonrpc", "2.0")
                 put("method", method)
                 put("params", params)
-            }
-            return events.trySend(tagged(notification, id)).isSuccess
+            },
+        )
+
+        /**
+         * Queues [notification], tagged with this stream's id, without suspending. A full buffer ends
+         * the stream: what it holds is still delivered, then the stream's result. `false` once ended.
+         */
+        fun offer(notification: JsonObject): Boolean {
+            val result = events.trySend(tagged(notification, id))
+            if (result.isFailure && !result.isClosed) events.close()
+            return result.isSuccess
         }
 
         override fun invokeOnClose(action: () -> Unit) {
@@ -167,14 +184,33 @@ internal class SubscriptionHub(private val server: Server) {
         }
     }
 
+    /**
+     * Adds a stream, starting the session for the first one and subscribing it to each URI no other
+     * stream asks for yet. If that fails or is cancelled part-way, the counts it raised come down again
+     * (and the session closes when no stream is left), so nothing outlives the failed request.
+     */
     private suspend fun register(requested: SubscriptionFilter, id: JsonElement): Stream? = mutex.withLock {
         if (closed) return null
         val hub = open ?: start().also { open = it }
         val stream = Stream(requested.honoredBy(hub.capabilities), id, serverInfo(hub.initializeResult))
-        stream.filter.resourceSubscriptions.orEmpty().forEach { uri ->
-            val count = resourceRefs[uri] ?: 0
-            if (count == 0) hub.transport.request(Method.Defined.ResourcesSubscribe.value, uri)
-            resourceRefs[uri] = count + 1
+        val raised = mutableListOf<String>()
+        try {
+            stream.filter.resourceSubscriptions.orEmpty().forEach { uri ->
+                val count = resourceRefs[uri] ?: 0
+                // Counted before the exchange, so that a cancel during it also unsubscribes the URI.
+                resourceRefs[uri] = count + 1
+                raised += uri
+                if (count == 0) hub.transport.request(Method.Defined.ResourcesSubscribe.value, uri)
+            }
+        } catch (e: Throwable) {
+            withContext(NonCancellable) {
+                try {
+                    release(hub, raised)
+                } catch (cleanup: Exception) {
+                    e.addSuppressed(cleanup)
+                }
+            }
+            throw e
         }
         streams += stream
         stream
@@ -184,18 +220,26 @@ internal class SubscriptionHub(private val server: Server) {
         stream.end()
         if (!streams.remove(stream)) return@withLock
         val hub = open ?: return@withLock
-        stream.filter.resourceSubscriptions.orEmpty().forEach { uri ->
+        release(hub, stream.filter.resourceSubscriptions.orEmpty())
+    }
+
+    /**
+     * Lowers the count of each of [uris], then closes the session if no stream is left, or else
+     * unsubscribes it from each URI that no stream asks for any more. Called under [mutex].
+     */
+    private suspend fun release(hub: Open, uris: Collection<String>) {
+        val unused = uris.filter { uri ->
             val count = (resourceRefs[uri] ?: 1) - 1
-            if (count == 0) {
-                resourceRefs -= uri
-                hub.transport.request(Method.Defined.ResourcesUnsubscribe.value, uri)
-            } else {
-                resourceRefs[uri] = count
-            }
+            if (count == 0) resourceRefs -= uri else resourceRefs[uri] = count
+            count == 0
         }
         if (streams.isEmpty()) {
+            // A count must never outlive its session: the next session subscribes from scratch.
             open = null
+            resourceRefs.clear()
             hub.session.close()
+        } else {
+            unused.forEach { hub.transport.request(Method.Defined.ResourcesUnsubscribe.value, it) }
         }
     }
 
@@ -210,12 +254,24 @@ internal class SubscriptionHub(private val server: Server) {
             },
         )
         val session = server.createSession(transport)
-        return Open(transport, session, transport.initializeSession(EMPTY_OBJECT, LISTENER_CLIENT_INFO))
+        return try {
+            Open(transport, session, transport.initializeSession(EMPTY_OBJECT, LISTENER_CLIENT_INFO))
+        } catch (e: Throwable) {
+            withContext(NonCancellable) {
+                try {
+                    session.close()
+                } catch (cleanup: Exception) {
+                    e.addSuppressed(cleanup)
+                }
+            }
+            throw e
+        }
     }
 
+    /** Never suspends, so that a stream whose client stopped reading holds up no other stream. */
     private fun dispatch(notification: JsonObject) {
         for (stream in streams) {
-            if (stream.filter.accepts(notification)) stream.events.trySend(tagged(notification, stream.id))
+            if (stream.filter.accepts(notification)) stream.offer(notification)
         }
     }
 

@@ -1,20 +1,31 @@
 package app.oreshkov.ktmcpx
 
+import app.oreshkov.ktmcpx.extension.BridgeExtension
+import app.oreshkov.ktmcpx.extension.ExtensionReply
+import app.oreshkov.ktmcpx.extension.ExtensionRequest
+import app.oreshkov.ktmcpx.extension.KtMcpxExtensionApi
+import app.oreshkov.ktmcpx.extension.ListenStream
+import app.oreshkov.ktmcpx.internal.LISTEN_BUFFER
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.GetPromptResult
+import io.modelcontextprotocol.kotlin.sdk.types.Method
 import io.modelcontextprotocol.kotlin.sdk.types.PromptMessage
 import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceResult
 import io.modelcontextprotocol.kotlin.sdk.types.ResourceUpdatedNotification
 import io.modelcontextprotocol.kotlin.sdk.types.ResourceUpdatedNotificationParams
 import io.modelcontextprotocol.kotlin.sdk.types.Role
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
+import io.modelcontextprotocol.kotlin.sdk.types.SubscribeRequest
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextResourceContents
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,12 +38,29 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+
+/** Owns one listen filter field, and throws when a stream asks for it. */
+@OptIn(KtMcpxExtensionApi::class)
+private class ThrowingListener : BridgeExtension {
+    override val id: String get() = "test/throwing-listener"
+    override val methods: Map<String, String?> get() = emptyMap()
+    override val listenFilters: Set<String> get() = setOf(FILTER)
+
+    override suspend fun handle(request: ExtensionRequest): ExtensionReply = error("No methods")
+
+    override suspend fun listen(request: ExtensionRequest, stream: ListenStream): ExtensionReply = error("The listener failed")
+
+    companion object {
+        const val FILTER = "testThrows"
+    }
+}
 
 class SubscriptionsTest {
     private fun server(
@@ -129,7 +157,7 @@ class SubscriptionsTest {
         first.reply.join()
         second.reply.join()
 
-        withTimeout(5.seconds) { while (server.sessions.isNotEmpty()) kotlinx.coroutines.delay(10) }
+        withTimeout(5.seconds) { while (server.sessions.isNotEmpty()) delay(10) }
     }
 
     @Test
@@ -151,6 +179,90 @@ class SubscriptionsTest {
         assertEquals("complete", withTimeout(5.seconds) { late.reply.await() }.response.result.string("resultType"))
         assertNull(late.none(), "no acknowledgement after close")
     }
+
+    @Test
+    fun `a client that stops reading ends its stream once the buffer is full`() = runBlocking {
+        val server = server()
+        val bridge = ModernBridge(server)
+        val events = Channel<JsonObject>(Channel.UNLIMITED)
+        val reading = CompletableDeferred<Unit>()
+        val filter = buildJsonObject { put("toolsListChanged", true) }
+        val reply = async {
+            bridge.handle(body("subscriptions/listen", buildJsonObject { put("notifications", filter) }, id = JsonPrimitive("slow")), null) {
+                events.send(it)
+                reading.await()
+            }
+        }
+        // The client takes the acknowledgement, then reads nothing more.
+        assertEquals("notifications/subscriptions/acknowledged", withTimeout(5.seconds) { events.receive() }.string("method"))
+
+        val listener = server.sessions.keys.single()
+        repeat(LISTEN_BUFFER + 10) { server.sendToolListChanged(listener) }
+        reading.complete(Unit)
+
+        val result = withTimeout(5.seconds) { reply.await() }.response.result
+        assertEquals("complete", result.string("resultType"))
+        var changes = 0
+        while (events.tryReceive().isSuccess) changes++
+        assertEquals(LISTEN_BUFFER, changes, "what the buffer held is delivered, and nothing past it")
+        withTimeout(5.seconds) { while (server.sessions.isNotEmpty()) delay(10) }
+    }
+
+    @Test
+    fun `an extension whose listen throws answers -32603, and the next listen still works`() = runBlocking {
+        val server = server()
+        val bridge = ModernBridge(server) { install(ThrowingListener()) }
+        val filter = buildJsonObject {
+            put("toolsListChanged", true)
+            put(ThrowingListener.FILTER, true)
+        }
+
+        val failed = withTimeout(5.seconds) {
+            bridge.handle(body("subscriptions/listen", buildJsonObject { put("notifications", filter) }, id = JsonPrimitive("boom")), null)
+        }.response
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, failed.code)
+        assertEquals(JsonPrimitive("boom"), failed.message["id"])
+        assertTrue(server.sessions.isEmpty(), "the failed stream closed the listener session")
+
+        val stream = listen(bridge, buildJsonObject { put("toolsListChanged", true) })
+        assertEquals("notifications/subscriptions/acknowledged", stream.next().string("method"))
+        stream.reply.cancel()
+    }
+
+    @Test
+    fun `a listen cancelled while subscribing leaves no count or session behind`() = runBlocking {
+        val server = server()
+        val subscribed = Channel<String>(Channel.UNLIMITED)
+        val holdB = AtomicBoolean(true)
+        // Records each subscribe the listener session gets, and keeps the one for test://b waiting.
+        server.onConnect {
+            server.sessions.values.forEach { session ->
+                session.setRequestHandler<SubscribeRequest>(Method.Defined.ResourcesSubscribe) { request, _ ->
+                    subscribed.send(request.params.uri)
+                    if (request.params.uri == "test://b" && holdB.get()) awaitCancellation()
+                    null
+                }
+            }
+        }
+        val bridge = ModernBridge(server)
+        val first = listen(bridge, uris("test://a", "test://b"), JsonPrimitive(1))
+        assertEquals(listOf("test://a", "test://b"), List(2) { withTimeout(5.seconds) { subscribed.receive() } })
+
+        first.reply.cancel()
+        first.reply.join()
+        withTimeout(5.seconds) { while (server.sessions.isNotEmpty()) delay(10) }
+
+        holdB.set(false)
+        val second = listen(bridge, uris("test://a"), JsonPrimitive(2))
+        second.next()
+        assertEquals("test://a", withTimeout(5.seconds) { subscribed.receive() }, "the new session subscribes from scratch")
+        server.sessions.keys.forEach { server.sendResourceUpdated(it, ResourceUpdatedNotification(ResourceUpdatedNotificationParams("test://a"))) }
+        assertEquals("test://a", second.next().params.string("uri"))
+        second.reply.cancel()
+    }
+
+    private fun uris(vararg uris: String): JsonObject =
+        buildJsonObject { put("resourceSubscriptions", buildJsonArray { uris.forEach { add(JsonPrimitive(it)) } }) }
 
     @Test
     fun `a malformed filter is -32602`() = runBlocking {
