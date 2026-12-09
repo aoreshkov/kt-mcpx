@@ -32,6 +32,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val KEEP_ALIVE_LINE = ": keep-alive"
@@ -125,22 +126,34 @@ class KeepAliveAndCallerTest {
     }
 
     @Test
-    fun `an idle listen stream gets no keep-alive when it is off`() = testApplication {
-        val server = fixtureServer()
+    fun `an idle listen stream still gets keep-alives when they are off, and a slow call stays JSON`() = testApplication {
+        val server = slowServer()
         val bridge = ModernBridge(server)
-        application { routing { dualEra("/mcp", keepAlive = Duration.INFINITE) { bridge } } }
+        // The listen period as dualEra would set it, only shorter than its 30 seconds.
+        application {
+            routing { dualEraRoute("/mcp", DEFAULT_MAX_REQUEST_BODY_SIZE, Duration.INFINITE, 100.milliseconds, { null }) { bridge } }
+        }
         val filter = buildJsonObject { put("notifications", buildJsonObject { put("toolsListChanged", true) }) }
 
         coroutineScope {
             val listening = async { modernClient().send("subscriptions/listen", filter) }
             withTimeout(5.seconds) { while (server.sessions.isEmpty()) delay(10) }
-            delay(300)
+            val slow = modernClient().send("tools/call", slowCall)
             bridge.close()
             val response = withTimeout(5.seconds) { listening.await() }
 
             assertTrue(response.isEventStream, response.toString())
-            assertFalse(KEEP_ALIVE_LINE in response.text, response.text)
+            assertTrue(response.text.lines().count { it == KEEP_ALIVE_LINE } >= 3, response.text)
+            assertFalse(slow.isEventStream, slow.toString())
         }
+    }
+
+    @Test
+    fun `a listen stream's keep-alive period is at most 30 seconds`() {
+        assertEquals(30.seconds, listenKeepAlive(Duration.INFINITE))
+        assertEquals(30.seconds, listenKeepAlive(5.minutes))
+        assertEquals(30.seconds, listenKeepAlive(DEFAULT_KEEP_ALIVE))
+        assertEquals(10.seconds, listenKeepAlive(10.seconds))
     }
 
     @Test

@@ -33,6 +33,7 @@ import io.modelcontextprotocol.kotlin.sdk.types.Method
 import io.modelcontextprotocol.kotlin.sdk.types.SUPPORTED_PROTOCOL_VERSIONS
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -73,7 +74,14 @@ public const val DEFAULT_MAX_REQUEST_BODY_SIZE: Long = 4L * 1024 * 1024
  * An SSE stream that has sent nothing for [keepAlive] gets a `: keep-alive` comment line, so a listen
  * stream that stays quiet, or a long call, is not cut by a client or proxy idle timeout (Node's fetch
  * gives up after 5 minutes, many proxies after 60 seconds). Clients ignore comment lines.
- * [Duration.INFINITE] turns this off, and with it the switch to SSE for a slow result.
+ * [Duration.INFINITE] turns this off, and with it the switch to SSE for a slow result. A listen stream
+ * still gets one at least every 30 seconds, whatever [keepAlive] is: a quiet stream sees that its client
+ * has gone only when a write fails, and until then it holds one of the bridge's
+ * [ModernBridge.Config.maxListenStreams].
+ *
+ * A client that stops reading holds up only its own stream, and only a bounded backlog stays in memory.
+ * A listen stream that falls too far behind ends with its result, and the client listens again. Other
+ * requests drop their oldest progress and log notifications instead, keeping the result.
  *
  * [caller] names who sent the request, for example `{ call.principal<UserIdPrincipal>()?.name }`
  * under Ktor authentication, and reaches the bridge as [ModernBridge.handle]'s `caller`, for installed
@@ -89,12 +97,35 @@ public fun Route.dualEra(
 ): Route {
     require(maxRequestBodySize > 0) { "maxRequestBodySize must be positive, got $maxRequestBodySize" }
     require(keepAlive.isPositive()) { "keepAlive must be positive, got $keepAlive" }
-    return route(path) {
-        createChild(ModernRequestSelector).post {
-            serveModern(bridge(), maxRequestBodySize, keepAlive, caller())
-        }
+    return dualEraRoute(path, maxRequestBodySize, keepAlive, listenKeepAlive(keepAlive), caller, bridge)
+}
+
+/** [Route.dualEra] with the listen streams' keep-alive period given apart, so tests can shorten it. */
+internal fun Route.dualEraRoute(
+    path: String,
+    maxRequestBodySize: Long,
+    keepAlive: Duration,
+    listenKeepAlive: Duration,
+    caller: suspend RoutingContext.() -> String?,
+    bridge: suspend RoutingContext.() -> ModernBridge,
+): Route = route(path) {
+    createChild(ModernRequestSelector).post {
+        serveModern(bridge(), maxRequestBodySize, keepAlive, listenKeepAlive, caller())
     }
 }
+
+/** The longest a listen stream goes without a write, so that a client that has gone is noticed. */
+internal val MAX_LISTEN_KEEP_ALIVE: Duration = 30.seconds
+
+/** The keep-alive period of a listen stream on a route whose [keepAlive] is given. */
+internal fun listenKeepAlive(keepAlive: Duration): Duration = minOf(keepAlive, MAX_LISTEN_KEEP_ALIVE)
+
+/**
+ * How many notifications a response holds that the client has not read yet. A listen stream's sender
+ * waits when it is full, so the bridge's own bounded buffer fills and ends the stream; any other request
+ * drops its oldest notification.
+ */
+private const val RESPONSE_BUFFER = 64
 
 /** [Route.dualEra] at the application's routing root. */
 public fun Application.dualEra(
@@ -167,7 +198,13 @@ internal object ModernRequestSelector : RouteSelector() {
     private const val MCP_SESSION_ID_HEADER = "Mcp-Session-Id"
 }
 
-private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestBodySize: Long, keepAlive: Duration, caller: String?) {
+private suspend fun RoutingContext.serveModern(
+    bridge: ModernBridge,
+    maxRequestBodySize: Long,
+    keepAlive: Duration,
+    listenKeepAlive: Duration,
+    caller: String?,
+) {
     val limit = maxRequestBodySize.coerceAtMost(MAX_BODY_SIZE)
     val body = readBody(limit) ?: run {
         call.respondText(
@@ -183,8 +220,10 @@ private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestB
         protocolVersion = call.request.header(ModernHeaderNames.PROTOCOL_VERSION),
         params = paramHeaders(call.request.headers),
     )
+    // The bridge rejects a body whose method differs from the header, so the header tells a listen.
+    val listening = headers.method == LISTEN_METHOD
     if (!acceptsEventStream()) {
-        if (headers.method == LISTEN_METHOD) {
+        if (listening) {
             // A listen stream only ever answers on SSE; without it the request would never end.
             call.respondText(notAcceptable().toString(), ContentType.Application.Json, HttpStatusCode.NotAcceptable)
             return
@@ -192,17 +231,21 @@ private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestB
         respond(bridge.handle(body, headers, caller))
         return
     }
+    val heartbeat = if (listening) listenKeepAlive else keepAlive
     coroutineScope {
         // Notifications arrive before handle() returns; closing after it ends the stream loop.
-        val events = Channel<JsonObject>(Channel.UNLIMITED)
+        val events = if (listening) Channel<JsonObject>(RESPONSE_BUFFER) else Channel(RESPONSE_BUFFER, BufferOverflow.DROP_OLDEST)
         val reply = async {
             try {
-                bridge.handle(body, headers, caller) { events.trySend(it) }
+                // A listen's sender waits for the client here; it is this call's own coroutine, so
+                // a disconnect cancels it. Another request's never waits: a call that ran on past its
+                // request (a task) must not hang on a response nobody reads.
+                bridge.handle(body, headers, caller) { if (listening) events.send(it) else events.trySend(it) }
             } finally {
                 events.close()
             }
         }
-        val first = events.next(keepAlive)
+        val first = events.next(heartbeat)
         if (first == Next.Done) {
             respond(reply.await())
             return@coroutineScope
@@ -218,7 +261,7 @@ private suspend fun RoutingContext.serveModern(bridge: ModernBridge, maxRequestB
                     Next.Idle -> writeKeepAlive()
                     Next.Done -> Unit
                 }
-                next = events.next(keepAlive)
+                next = events.next(heartbeat)
             }
             when (val answer = reply.await()) {
                 is ModernReply.Response -> writeEvent(answer.message)

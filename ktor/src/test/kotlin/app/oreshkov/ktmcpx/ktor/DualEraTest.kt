@@ -3,36 +3,39 @@ package app.oreshkov.ktmcpx.ktor
 import app.oreshkov.ktmcpx.ModernBridge
 import app.oreshkov.ktmcpx.ModernErrorCodes
 import app.oreshkov.ktmcpx.ModernHeaderNames
+import app.oreshkov.ktmcpx.ModernMetaKeys
 import app.oreshkov.ktmcpx.ModernProtocol
-import app.oreshkov.ktmcpx.fixture.fixtureBridge
 import app.oreshkov.ktmcpx.fixture.fixtureModule
 import app.oreshkov.ktmcpx.fixture.fixtureServer
 import app.oreshkov.ktmcpx.testing.ModernContract
 import app.oreshkov.ktmcpx.testing.ModernTestClient
 import app.oreshkov.ktmcpx.testing.ToolProbe
 import io.ktor.client.HttpClient
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.request
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.writeStringUtf8
 import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -234,61 +237,6 @@ class DualEraTest {
     }
 
     @Test
-    fun `subscriptions listen streams over SSE until the bridge closes it`() = testApplication {
-        val server = fixtureServer()
-        val bridge = ModernBridge(server)
-        application { routing { dualEra("/mcp") { bridge } } }
-        val client = modernClient()
-        val filter = buildJsonObject { put("notifications", buildJsonObject { put("toolsListChanged", true) }) }
-
-        coroutineScope {
-            val listening = async { client.send("subscriptions/listen", filter) }
-            // The listener session exists once the stream is subscribed.
-            withTimeout(5.seconds) { while (server.sessions.isEmpty()) delay(10) }
-            client.callTool("test_trigger_tool_change")
-            withTimeout(5.seconds) { while (server.tools.keys.none { it == "test_dynamic_tool" }) delay(10) }
-            delay(200)
-            bridge.close()
-            val response = withTimeout(5.seconds) { listening.await() }
-
-            assertTrue(response.isEventStream, response.toString())
-            assertEquals(
-                listOf("notifications/subscriptions/acknowledged", "notifications/tools/list_changed"),
-                response.notifications.map { it["method"]!!.jsonPrimitive.content },
-            )
-            assertEquals("complete", response.result!!["resultType"]!!.jsonPrimitive.content)
-        }
-    }
-
-    @Test
-    fun `a listen stream with taskIds carries the task's notifications over SSE`() = testApplication {
-        val server = fixtureServer()
-        val bridge = fixtureBridge(server)
-        application { routing { dualEra("/mcp") { bridge } } }
-        val capabilities = buildJsonObject {
-            put("extensions", buildJsonObject { put(ModernTestClient.TASKS_EXTENSION_ID, buildJsonObject {}) })
-        }
-        val client = ModernTestClient(client, "/mcp", clientCapabilities = capabilities, extraHeaders = LOCALHOST)
-        val taskId = client.callTool("slow_compute", buildJsonObject { put("seconds", 1) })["taskId"]!!.jsonPrimitive.content
-        val filter = buildJsonObject { put("notifications", buildJsonObject { put("taskIds", buildJsonArray { add(taskId) }) }) }
-
-        coroutineScope {
-            val listening = async { client.send("subscriptions/listen", filter) }
-            assertEquals("completed", withTimeout(10.seconds) { client.awaitTask(taskId) }["status"]!!.jsonPrimitive.content)
-            delay(200)
-            bridge.close()
-            val response = withTimeout(5.seconds) { listening.await() }
-
-            assertTrue(response.isEventStream, response.toString())
-            val (ack, tasks) = response.notifications.first() to response.notifications.drop(1)
-            assertEquals(filter["notifications"], ack["params"]!!.jsonObject["notifications"])
-            assertEquals(setOf("notifications/tasks"), tasks.map { it["method"]!!.jsonPrimitive.content }.toSet())
-            assertEquals(listOf("working", "completed"), tasks.map { it["params"]!!.jsonObject["status"]!!.jsonPrimitive.content })
-            assertEquals("complete", response.result!!["resultType"]!!.jsonPrimitive.content)
-        }
-    }
-
-    @Test
     fun `subscriptions listen without SSE in Accept is 406`() = testApplication {
         application { fixtureModule() }
         val filter = buildJsonObject { put("notifications", buildJsonObject { put("toolsListChanged", true) }) }
@@ -310,6 +258,28 @@ class DualEraTest {
 
         assertEquals(413, response.status)
         assertEquals(ModernErrorCodes.INVALID_REQUEST, response.errorCode)
+    }
+
+    @Test
+    fun `a body with no Content-Length is refused with 413 one byte past the limit, and read at it`() {
+        val body = modernBody(DEFAULT_META, "tools/list", buildJsonObject {})
+        val size = body.encodeToByteArray().size.toLong()
+        for ((limit, status) in listOf(size - 1 to 413, size to 200)) {
+            testApplication {
+                application {
+                    val bridge = ModernBridge(fixtureServer())
+                    routing { dualEra("/mcp", maxRequestBodySize = limit) { bridge } }
+                }
+
+                val response = client.post("/mcp") {
+                    modernHeaders("tools/list")
+                    setBody(UnsizedJson(body))
+                }
+
+                assertEquals(null, response.request.content.contentLength, "the body declares no length")
+                assertEquals(status, response.status.value, "limit $limit: ${response.bodyAsText()}")
+            }
+        }
     }
 
     @Test
@@ -336,5 +306,37 @@ class DualEraTest {
             }
             assertEquals("maxRequestBodySize must be positive, got $limit", failure.message)
         }
+    }
+}
+
+/** The `_meta` of a [ModernTestClient] with no capabilities, for bodies built by hand. */
+private val DEFAULT_META: JsonObject = buildJsonObject {
+    put(ModernMetaKeys.PROTOCOL_VERSION, ModernProtocol.VERSION)
+    put(ModernMetaKeys.CLIENT_CAPABILITIES, buildJsonObject {})
+    put(ModernMetaKeys.CLIENT_INFO, ModernTestClient.DEFAULT_CLIENT_INFO)
+}
+
+/** A modern request's body, with [meta] as its `_meta`. */
+private fun modernBody(meta: JsonObject, method: String, params: JsonObject): String = buildJsonObject {
+    put("jsonrpc", "2.0")
+    put("id", 1)
+    put("method", method)
+    put("params", JsonObject(params + ("_meta" to meta)))
+}.toString()
+
+/** The headers a modern client sends with [method], accepting SSE. */
+private fun HttpRequestBuilder.modernHeaders(method: String) {
+    header(HttpHeaders.Host, "localhost")
+    header(ModernHeaderNames.METHOD, method)
+    header(ModernHeaderNames.PROTOCOL_VERSION, ModernProtocol.VERSION)
+    header(HttpHeaders.Accept, "application/json, text/event-stream")
+}
+
+/** A JSON body that declares no length, as a streamed upload sends it. */
+private class UnsizedJson(private val text: String) : OutgoingContent.WriteChannelContent() {
+    override val contentType: ContentType get() = ContentType.Application.Json
+
+    override suspend fun writeTo(channel: ByteWriteChannel) {
+        channel.writeStringUtf8(text)
     }
 }

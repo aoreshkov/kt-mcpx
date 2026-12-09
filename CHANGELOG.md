@@ -20,8 +20,14 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   so a client that stopped reading grew the server's memory without limit. A stream now holds 1024; a
   notification that finds it full ends the stream with its usual result, after what it holds, rather
   than being dropped. The client listens again and re-reads its lists, so it never quietly misses a
-  change. `ListenStream.send` returns `false` from then on, as for any ended stream. (On HTTP,
-  `kt-mcpx-ktor` still buffers what it has not written yet without a limit.)
+  change. `ListenStream.send` returns `false` from then on, as for any ended stream.
+- `kt-mcpx-ktor`: a response also held every notification it had not written to the socket yet. It now
+  holds 64. A listen stream then waits for its client, so the 1024 above apply and the stream ends; any
+  other request drops its oldest progress or log notification, and its result still comes.
+- `kt-mcpx-ktor`: a `subscriptions/listen` stream now gets a keep-alive at least every 30 seconds, even
+  when `dualEra`'s `keepAlive` is longer or `Duration.INFINITE`. Without a write, a stream whose client
+  had gone was never noticed and kept its `maxListenStreams` place. Other requests keep `keepAlive` as
+  given.
 
 ### Fixed
 
