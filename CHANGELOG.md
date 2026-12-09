@@ -8,6 +8,15 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ## [Unreleased]
 
+### Changed
+
+- `kt-mcpx-core` and `kt-mcpx-testing` now declare kotlinx-coroutines at compile scope in their POMs,
+  since their public API uses its types (`DetachedCall.state` is a `StateFlow`, and
+  `ModernStdioTestTransport` takes a `CoroutineScope`). `kt-mcpx-ktor`, `kt-mcpx-stdio` and
+  `kt-mcpx-tasks` no longer list it themselves at runtime scope: they get it through `kt-mcpx-core`.
+  Consumers already had it at compile scope through the SDK, so nothing changes for them, and the
+  version is unchanged.
+
 ### Fixed
 
 - `kt-mcpx-tasks`: calls that started together could make more than `maxTasks` tasks, since each one
@@ -30,17 +39,10 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   failed with a message saying URL elicitations work only on `tools/call`, which it was. The message
   now says that no request is left to carry the elicitation, and to ask with `createElicitation`.
 
-### Changed
-
-- `kt-mcpx-core` and `kt-mcpx-testing` now declare kotlinx-coroutines at compile scope in their POMs,
-  since their public API uses its types (`DetachedCall.state` is a `StateFlow`, and
-  `ModernStdioTestTransport` takes a `CoroutineScope`). Consumers already had it at compile scope
-  through the SDK, so nothing changes for them, and the version is unchanged.
-
 ### Documentation
 
 - The README said kt-mcpx needs Kotlin 2.2 or newer. It needs Kotlin 2.3 or newer, as 0.1 through 0.3
-  always did: kt-mcpx and SDK 0.16 bring kotlin-stdlib 2.4, which a Kotlin 2.2 compiler can't read.
+  always did: kt-mcpx brings kotlin-stdlib 2.4, which a Kotlin 2.2 compiler can't read.
 - `SECURITY.md` listed 0.2.x as the supported version. It is 0.3.x.
 - The `installTasks` and `Detach.start` KDoc now say what the README already did: the SDK gives up on a
   question held for `tasks/update` after its request timeout (60 s by default), so pass

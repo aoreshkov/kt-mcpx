@@ -320,8 +320,8 @@ your server.
 
 Each kt-mcpx minor version is built against exactly one SDK minor version: bump both together. Several
 kt-mcpx minors can share one SDK minor. A patch release may add API, but never removes or changes it.
-The artifacts are JVM 17 bytecode and need Kotlin 2.3 or newer, since they and SDK 0.16 bring
-kotlin-stdlib 2.4. Ktor, kotlinx-coroutines and kotlinx-serialization are built against the versions
+The artifacts are JVM 17 bytecode and need Kotlin 2.3 or newer, since they bring kotlin-stdlib 2.4.
+Ktor, kotlinx-coroutines and kotlinx-serialization are built against the versions
 the SDK brings, so kt-mcpx never raises them above what the SDK already needs.
 
 ## Conformance

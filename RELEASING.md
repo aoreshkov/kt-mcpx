@@ -46,7 +46,7 @@ credentials.
    `ModernBridge` with `installTasks()`. It has to compile at the floor. When the release below it
    compiles too, the floor can be lowered; when the floor fails, which happens when a bump of `kotlin`
    in the version catalog or of the SDK brings a newer kotlin-stdlib, raise the floor in the README
-   and `CONTRIBUTING.md`.
+   and `CONTRIBUTING.md`, and say so in the CHANGELOG. Lowering it gets a CHANGELOG entry too.
 4. Merge these changes to `main`, then tag the merged commit and push only the tag:
 
    ```shell
