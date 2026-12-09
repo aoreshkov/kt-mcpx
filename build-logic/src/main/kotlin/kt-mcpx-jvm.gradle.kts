@@ -1,5 +1,8 @@
-// Every module: Kotlin/JVM built on the catalog's JDK toolchain, emitting JVM 17 bytecode readable by
-// any consumer on Kotlin 2.2 or newer (the SDK's own floor), warnings as errors, JUnit Platform tests.
+// Every module: Kotlin/JVM built on the catalog's JDK toolchain, emitting JVM 17 bytecode with Kotlin
+// language/API 2.2, warnings as errors, JUnit Platform tests. Language/API 2.2 keeps kt-mcpx's own
+// metadata conservative, but it doesn't set the consumer floor: that is the newest kotlin-stdlib on a
+// consumer's classpath (this plugin's own version, or the SDK's), whose metadata the consumer's
+// compiler has to read. RELEASING.md checks the floor the README states.
 
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion

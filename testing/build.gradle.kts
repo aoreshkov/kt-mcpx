@@ -12,5 +12,6 @@ dependencies {
     api(libs.ktor.client.core)
     api(libs.kotlinx.io.core)
     implementation(project(":kt-mcpx-stdio"))
-    implementation(libs.kotlinx.coroutines.core)
+    // api: ModernStdioTestTransport takes a CoroutineScope.
+    api(libs.kotlinx.coroutines.core)
 }

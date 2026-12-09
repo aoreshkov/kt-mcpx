@@ -11,7 +11,8 @@ description = "Serves MCP 2026-07-28 requests with an existing Kotlin SDK Server
 dependencies {
     api(libs.mcp.server)
     api(libs.kotlinx.serialization.json)
-    implementation(libs.kotlinx.coroutines.core)
+    // api: the public API exposes coroutine types (DetachedCall.state is a StateFlow).
+    api(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.kotlinx.coroutines.test)
 }
