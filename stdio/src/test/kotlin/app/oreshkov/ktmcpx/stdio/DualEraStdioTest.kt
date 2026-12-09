@@ -6,6 +6,10 @@ import app.oreshkov.ktmcpx.ModernMetaKeys
 import app.oreshkov.ktmcpx.ModernProtocol
 import app.oreshkov.ktmcpx.fixture.fixtureBridge
 import app.oreshkov.ktmcpx.fixture.fixtureServer
+import app.oreshkov.ktmcpx.extension.BridgeExtension
+import app.oreshkov.ktmcpx.extension.ExtensionReply
+import app.oreshkov.ktmcpx.extension.ExtensionRequest
+import app.oreshkov.ktmcpx.extension.KtMcpxExtensionApi
 import app.oreshkov.ktmcpx.isKtMcpxSession
 import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport
@@ -25,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -49,8 +54,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.channels.Channels
 import java.nio.channels.Pipe
+import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -122,38 +130,101 @@ class DualEraStdioTest {
 
     @Test
     fun `a cancelled modern request is stopped and never answered`() {
-        val started = CompletableDeferred<Unit>()
-        val cancelled = CompletableDeferred<Unit>()
-        val server = Server(
-            Implementation("hang-server", "1"),
-            ServerOptions(ServerCapabilities(tools = ServerCapabilities.Tools())),
-        ).apply {
-            addTool("hang", "Never returns.") {
-                started.complete(Unit)
-                try {
-                    awaitCancellation()
-                } finally {
-                    cancelled.complete(Unit)
-                }
-            }
-        }
-        serve(server) {
-            send(modern(1, "tools/call", buildJsonObject { put("name", "hang") }))
-            started.await()
-            send(
-                buildJsonObject {
-                    put("jsonrpc", "2.0")
-                    put("method", "notifications/cancelled")
-                    put("params", buildJsonObject {
-                        put("requestId", 1)
-                        put("_meta", meta())
-                    })
-                }.toString(),
-            )
-            cancelled.await()
+        val hang = HangingServer()
+        serve(hang.server) {
+            send(modern(1, "tools/call", HANG))
+            hang.started.await()
+            send(cancel(1))
+            hang.cancelled.await()
             send(modern(2, "server/discover"))
             val (before, _) = collectUntil(JsonPrimitive(2))
             assertTrue(before.none { it["id"] == JsonPrimitive(1) }, "the cancelled request was answered: $before")
+        }
+    }
+
+    @Test
+    fun `a legacy cancel reaches the SDK session, which stops the handler`() {
+        val hang = HangingServer()
+        serve(hang.server) {
+            send(legacy("L1", "initialize", initializeParams()))
+            responseTo("L1")
+            send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+            send(legacy("L2", "tools/call", HANG))
+            hang.started.await()
+            send(cancel("L2", modern = false))
+            hang.cancelled.await()
+            send(legacy("L3", "tools/list"))
+            val (before, _) = collectUntil(JsonPrimitive("L3"))
+            assertTrue(before.none { it["id"] == JsonPrimitive("L2") }, "the cancelled request was answered: $before")
+        }
+    }
+
+    @Test
+    fun `a modern request still running when stdin closes is cancelled, and serving returns`() {
+        val hang = HangingServer()
+        // serve closes stdin after the block, and fails unless serveDualEraStdio then returns.
+        serve(hang.server) {
+            send(modern("H1", "tools/call", HANG))
+            hang.started.await()
+        }
+        runBlocking { withTimeout(5.seconds) { hang.cancelled.await() } }
+    }
+
+    @Test
+    fun `a cancelled request gives its concurrency slot back`() {
+        val hang = HangingServer()
+        serve(hang.server, bridgeConfig = { maxConcurrentRequests = 1 }) {
+            send(modern(1, "tools/call", HANG))
+            hang.started.await()
+            send(cancel(1))
+            hang.cancelled.await()
+            // The slot comes back as the cancelled call unwinds, which may be just after its handler's finally.
+            var attempt = 0
+            while (true) {
+                val id = "after-${attempt++}"
+                send(modern(id, "tools/call", buildJsonObject { put("name", "hello") }))
+                val answer = responseTo(id)
+                if ("result" in answer) {
+                    assertEquals("hello", contentText(answer.result))
+                    break
+                }
+                assertTrue(attempt < 50, "the slot never came back: $answer")
+                delay(20.milliseconds)
+            }
+        }
+    }
+
+    @Test
+    fun `cancelling serveDualEraStdio returns at once while stdin stays open, and cleans up`() = runBlocking {
+        val server = fixtureServer()
+        val probe = ProbeExtension()
+        val bridge = ModernBridge(server) { install(probe) }
+        val stdin = NeverEndingInput()
+        try {
+            val serving = launch(Dispatchers.IO) {
+                serveDualEraStdio(server, bridge, stdin.asSource().buffered(), OutputStream.nullOutputStream().asSink().buffered())
+            }
+            withTimeout(5.seconds) { stdin.reading.await() }
+            assertTrue(server.sessions.isNotEmpty(), "the legacy session is open while serving")
+            withTimeout(5.seconds) { serving.cancelAndJoin() }
+            assertTrue(probe.closed.isCompleted, "the bridge was not closed")
+            assertTrue(server.sessions.isEmpty(), "sessions left after the cancel: ${server.sessions.keys}")
+        } finally {
+            stdin.release()
+        }
+    }
+
+    @Test
+    fun `a bridge call that throws answers -32603, and the stream goes on`() {
+        val server = fixtureServer()
+        // A listen consults the extension's filters before the bridge's own error handling begins.
+        serve(server, bridge = ModernBridge(server) { install(ProbeExtension(filtersThrow = true)) }) {
+            send(modern("F1", "subscriptions/listen", buildJsonObject { put("notifications", buildJsonObject { put("toolsListChanged", true) }) }))
+            val failed = responseTo("F1")
+            assertEquals(ModernErrorCodes.INTERNAL_ERROR, failed.errorCode)
+            assertEquals("Internal error: the filters broke", failed["error"]!!.jsonObject["message"]!!.jsonPrimitive.content)
+            send(modern("F2", "tools/list"))
+            assertTrue("test_simple_text" in names(responseTo("F2").result))
         }
     }
 
@@ -472,6 +543,73 @@ internal fun broadcastingServer(): Server {
     return server
 }
 
+private val HANG = buildJsonObject { put("name", "hang") }
+
+/** A server whose `hang` tool runs until cancelled, recording when it starts and stops, and whose `hello` answers. */
+private class HangingServer {
+    val started = CompletableDeferred<Unit>()
+    val cancelled = CompletableDeferred<Unit>()
+    val server = Server(
+        Implementation("hang-server", "1"),
+        ServerOptions(ServerCapabilities(tools = ServerCapabilities.Tools())),
+    ).apply {
+        addTool("hang", "Never returns.") {
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+        addTool("hello", "Says hello.") { CallToolResult(listOf(TextContent("hello"))) }
+    }
+}
+
+/** An extension that records [close], and whose listen filters throw when [filtersThrow]. */
+@OptIn(KtMcpxExtensionApi::class)
+private class ProbeExtension(private val filtersThrow: Boolean = false) : BridgeExtension {
+    val closed = CompletableDeferred<Unit>()
+
+    override val id = "test/probe"
+    override val methods: Map<String, String?> = emptyMap()
+
+    override val listenFilters: Set<String>
+        get() = if (filtersThrow) throw IllegalStateException("the filters broke") else emptySet()
+
+    override suspend fun handle(request: ExtensionRequest): ExtensionReply = error("no methods")
+
+    override suspend fun close() {
+        closed.complete(Unit)
+    }
+}
+
+/**
+ * Stdin that never sends a line, and whose read, like `System.in`'s, ignores interrupts. [reading]
+ * completes once a read waits; [release] ends the input.
+ */
+private class NeverEndingInput : InputStream() {
+    val reading = CompletableDeferred<Unit>()
+    private val released = CountDownLatch(1)
+
+    override fun read(): Int = awaitRelease()
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = awaitRelease()
+
+    private fun awaitRelease(): Int {
+        reading.complete(Unit)
+        while (true) {
+            try {
+                released.await()
+                return -1
+            } catch (_: InterruptedException) {
+                // Ignored, as a FileInputStream read ignores it.
+            }
+        }
+    }
+
+    fun release() = released.countDown()
+}
+
 /** Two in-memory pipes standing in for the stdin and stdout of a server process. */
 private class Pipes {
     private val toServer = Pipe.open()
@@ -593,6 +731,19 @@ private fun modern(
 ): String = request(id, method, JsonObject(params + ("_meta" to meta(version, extraMeta))))
 
 private fun legacy(id: String, method: String, params: JsonObject? = null): String = request(id, method, params)
+
+/** `notifications/cancelled` for [id], with the modern `_meta` when [modern]. */
+private fun cancel(id: Any, modern: Boolean = true): String = buildJsonObject {
+    put("jsonrpc", "2.0")
+    put("method", "notifications/cancelled")
+    put("params", buildJsonObject {
+        when (id) {
+            is Number -> put("requestId", id)
+            else -> put("requestId", id.toString())
+        }
+        if (modern) put("_meta", meta())
+    })
+}.toString()
 
 private fun request(id: Any, method: String, params: JsonObject?): String = buildJsonObject {
     put("jsonrpc", "2.0")

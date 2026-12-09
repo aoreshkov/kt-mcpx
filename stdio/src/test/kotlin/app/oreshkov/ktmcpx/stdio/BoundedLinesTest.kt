@@ -46,6 +46,13 @@ class BoundedLinesTest {
     }
 
     @Test
+    fun `Long MAX_VALUE reads every line whole`() {
+        val long = "z".repeat(300_000)
+        assertEquals(listOf("a", long, "last without newline"), source("a\r\n$long\nlast without newline").lines(max = Long.MAX_VALUE))
+        assertNull(source("").readBoundedLine(Long.MAX_VALUE))
+    }
+
+    @Test
     fun `an empty source has no line, and a short last line is returned`() {
         assertNull(source("").readBoundedLine(10))
         assertIs<InputLine.Text>(source("tail").readBoundedLine(10)).also { assertEquals("tail", it.text) }
