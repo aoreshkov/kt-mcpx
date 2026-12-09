@@ -16,6 +16,7 @@ import app.oreshkov.ktmcpx.internal.HTTP_SERVICE_UNAVAILABLE
 import app.oreshkov.ktmcpx.internal.INPUT_REQUIRED_METHODS
 import app.oreshkov.ktmcpx.internal.INPUT_RESPONSES
 import app.oreshkov.ktmcpx.internal.InputKeys
+import app.oreshkov.ktmcpx.internal.LISTEN_BUFFER
 import app.oreshkov.ktmcpx.internal.LISTEN_METHOD
 import app.oreshkov.ktmcpx.internal.LOG_LEVELS
 import app.oreshkov.ktmcpx.internal.REQUEST_STATE
@@ -281,13 +282,31 @@ public class ModernBridge(
     /**
      * `subscriptions/listen`: the acknowledgement first, then every notification the filter lets through,
      * until the client goes away (the call is cancelled) or [close] ends the stream with its result.
-     * Installed extensions add the filter fields they own, and may refuse the request.
+     * Installed extensions add the filter fields they own, and may refuse the request. A stream whose
+     * client falls [LISTEN_BUFFER] notifications behind ends with its result too. Any failure but a
+     * cancel answers -32603, as in [serve].
      */
     private suspend fun listen(request: ValidRequest, caller: String?, onNotification: suspend (JsonObject) -> Unit): ModernReply {
         val notifications = request.params["notifications"] as JsonObject
         val requested = checkNotNull(SubscriptionFilter.parse(notifications)) { "validated" }
         val listeners = extensions.filter { extension -> extension.listenFilters.any { it in notifications } }
-        return subscriptions.listen(requested, request.id) opened@{ stream ->
+        return try {
+            stream(request, caller, requested, listeners, onNotification)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            response(rpcError(request.id, ModernErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message ?: e::class.simpleName}"))
+        }
+    }
+
+    private suspend fun stream(
+        request: ValidRequest,
+        caller: String?,
+        requested: SubscriptionFilter,
+        listeners: List<BridgeExtension>,
+        onNotification: suspend (JsonObject) -> Unit,
+    ): ModernReply =
+        subscriptions.listen(requested, request.id) opened@{ stream ->
             var honored = stream.filter.toJson()
             for (extension in listeners) {
                 when (val reply = extension.listen(extensionRequest(request, caller), stream)) {
@@ -299,7 +318,6 @@ public class ModernBridge(
             for (event in stream.events) onNotification(event)
             response(rpcResult(request.id, listenResult(request.id, stream.serverInfo)))
         } ?: response(rpcResult(request.id, listenResult(request.id, null)))
-    }
 
     /** The parts of a registered tool's input schema that can carry `x-mcp-header` annotations. */
     private fun toolInputSchema(name: String): JsonObject? {

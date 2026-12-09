@@ -112,7 +112,9 @@ public sealed interface ExtensionReply {
 public interface ListenStream {
     /**
      * Queues the notification [method] with [params] on the stream; the bridge tags it with the
-     * subscription id. Never suspends. Returns `false` once the stream has ended.
+     * subscription id. Never suspends. Returns `false` once the stream has ended. A stream whose client
+     * has fallen too far behind ends rather than drop a notification: the client listens again and
+     * re-reads what it follows.
      */
     public fun send(method: String, params: JsonObject): Boolean
 

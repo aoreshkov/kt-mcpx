@@ -16,8 +16,22 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   `kt-mcpx-tasks` no longer list it themselves at runtime scope: they get it through `kt-mcpx-core`.
   Consumers already had it at compile scope through the SDK, so nothing changes for them, and the
   version is unchanged.
+- `kt-mcpx-core`: a `subscriptions/listen` stream held every notification its client had not read yet,
+  so a client that stopped reading grew the server's memory without limit. A stream now holds 1024; a
+  notification that finds it full ends the stream with its usual result, after what it holds, rather
+  than being dropped. The client listens again and re-reads its lists, so it never quietly misses a
+  change. `ListenStream.send` returns `false` from then on, as for any ended stream. (On HTTP,
+  `kt-mcpx-ktor` still buffers what it has not written yet without a limit.)
 
 ### Fixed
+
+- `kt-mcpx-core`: a `subscriptions/listen` whose extension `listen` threw, or whose listener session
+  failed to start, let the exception out of `ModernBridge.handle`. That ended the whole connection on
+  stdio. It now answers -32603 with the request's id, as other requests do.
+- `kt-mcpx-core`: a `subscriptions/listen` cancelled while its listener session subscribed to its
+  resources left those resources counted, and the session open when no other stream was. A later
+  stream on the same resource then got no `resources/updated`. A listener session that failed to start
+  stayed among `server.sessions` too. Both are now cleaned up.
 
 - `kt-mcpx-tasks`: calls that started together could make more than `maxTasks` tasks, since each one
   checked for room before its creation window and took it after. A call now holds its place from the
