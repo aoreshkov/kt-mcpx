@@ -21,12 +21,32 @@ internal class RequiredCapability(val required: JsonObject, private val label: S
     /** Whether the client's declared capabilities lack this one. */
     fun isMissingFrom(clientCapabilities: JsonObject): Boolean = !covers(clientCapabilities, required)
 
+    /**
+     * The capability to report when a request that needs this one goes to a client with
+     * [clientCapabilities], or `null` when the client declared it. Form-mode [ELICITATION] also needs
+     * form mode: a client that declared only URL mode (`{"elicitation": {"url": {}}}`) lacks
+     * [ELICITATION_FORM]. `elicitation: {}` with no mode keys still means form mode.
+     */
+    fun missingFrom(clientCapabilities: JsonObject): RequiredCapability? = when {
+        isMissingFrom(clientCapabilities) -> this
+        this === ELICITATION && declaresOnlyUrlElicitation(clientCapabilities) -> ELICITATION_FORM
+        else -> null
+    }
+
     companion object {
         val SAMPLING = of("sampling")
         val SAMPLING_TOOLS = of("sampling", "tools")
         val ROOTS = of("roots")
         val ELICITATION = of("elicitation")
+
+        /** Only reported, by [missingFrom]: `{"elicitation": {}}` declares form mode too. */
+        val ELICITATION_FORM = of("elicitation", "form")
         val ELICITATION_URL = of("elicitation", "url")
+
+        private fun declaresOnlyUrlElicitation(clientCapabilities: JsonObject): Boolean {
+            val elicitation = clientCapabilities["elicitation"] as? JsonObject ?: return false
+            return "url" in elicitation && "form" !in elicitation
+        }
 
         private fun of(capability: String, sub: String? = null): RequiredCapability {
             val inner = if (sub == null) EMPTY_OBJECT else buildJsonObject { put(sub, EMPTY_OBJECT) }

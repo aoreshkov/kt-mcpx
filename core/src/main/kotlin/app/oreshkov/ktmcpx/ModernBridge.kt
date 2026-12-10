@@ -261,8 +261,10 @@ public class ModernBridge(
      * not wait for the calls that end within their requests.
      *
      * Closing is for good, and closing again does nothing (it returns at once, even while the first
-     * close is still running). A closed bridge ends every new listen stream
-     * at once with its final result, and an extension that keeps calls running can no longer start one:
+     * close is still running). Every step runs even if one fails, such as an extension whose `close()`
+     * throws; `close()` then throws the first failure, with the others added as suppressed. A closed
+     * bridge ends every new listen stream at once with its final result, and an extension that keeps
+     * calls running can no longer start one:
      * with `kt-mcpx-tasks`, an `Optional` tool answers as usual, within its request, a `Required` one gets
      * -32603 without running, and the tasks the bridge held are gone. To serve tasks again, create a new
      * bridge.
@@ -273,10 +275,17 @@ public class ModernBridge(
             closed = true
             detachedCalls.toList()
         }
-        subscriptions.close()
-        // First, so that no call detaches while the extensions close.
-        running.forEach { it.stopDetaching() }
-        extensions.forEach { it.close() }
+        // Each step runs even if one before it failed, since closing again does nothing. The first failure
+        // is thrown (a cancel before any other), with the rest suppressed.
+        val failures = buildList {
+            runCatching { subscriptions.close() }.exceptionOrNull()?.let(::add)
+            // First, so that no call detaches while the extensions close.
+            running.forEach { call -> runCatching { call.stopDetaching() }.exceptionOrNull()?.let(::add) }
+            extensions.forEach { extension -> runCatching { extension.close() }.exceptionOrNull()?.let(::add) }
+        }
+        val first = failures.firstOrNull { it is CancellationException } ?: failures.firstOrNull() ?: return
+        failures.filter { it !== first }.forEach(first::addSuppressed)
+        throw first
     }
 
     /**
@@ -289,8 +298,8 @@ public class ModernBridge(
     private suspend fun listen(request: ValidRequest, caller: String?, onNotification: suspend (JsonObject) -> Unit): ModernReply {
         val notifications = request.params["notifications"] as JsonObject
         val requested = checkNotNull(SubscriptionFilter.parse(notifications)) { "validated" }
-        val listeners = extensions.filter { extension -> extension.listenFilters.any { it in notifications } }
         return try {
+            val listeners = extensions.filter { extension -> extension.listenFilters.any { it in notifications } }
             stream(request, caller, requested, listeners, onNotification)
         } catch (e: CancellationException) {
             throw e
@@ -577,7 +586,7 @@ public class ModernBridge(
             ModernErrorCodes.METHOD_NOT_FOUND,
             "$method is not available to a 2026-07-28 client",
         )
-        if (capability.isMissingFrom(request.meta.clientCapabilities)) return ServerRequestDecision.Abort(capability.error())
+        capability.missingFrom(request.meta.clientCapabilities)?.let { return ServerRequestDecision.Abort(it.error()) }
         if (request.method !in INPUT_REQUIRED_METHODS) {
             return ServerRequestDecision.Refuse(
                 ModernErrorCodes.METHOD_NOT_FOUND,

@@ -60,6 +60,18 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   `working` until it expired. It now fails with -32603.
 - `kt-mcpx-core`: calling `ModernBridge.close()` again closed the installed extensions again. It now
   does nothing, as documented.
+- `kt-mcpx-core`: `ModernBridge.close()` stopped at the first extension whose `close()` threw, so the
+  ones installed after it were never closed, and closing again did nothing. Every step now runs, and
+  `close()` then throws the first failure, with the others added as suppressed.
+- `kt-mcpx-core`: `DetachedCall.answer` returned `true` for a question held by a call that had since
+  ended (cancelled, or stopped by `close()`), and sent the answer into a closed session. It now returns
+  `false`.
+- `kt-mcpx-core`: a form-mode `elicitation/create` reached a client that declared only URL mode
+  (`{"elicitation": {"url": {}}}`). It now gets -32021 with
+  `requiredCapabilities: {"elicitation": {"form": {}}}`. `elicitation: {}` with no mode keys still
+  counts as form mode, as for clients older than 2025-11-25.
+- `kt-mcpx-core`: a `subscriptions/listen` let the exception out of `ModernBridge.handle` when an
+  installed extension's `listenFilters` threw. It now answers -32603, as when its `listen` throws.
 - `kt-mcpx-ktor`: `dualEra(maxRequestBodySize = Long.MAX_VALUE)` read every body as empty, so each
   modern request got a parse error. A larger limit than a body can have in memory (`Int.MAX_VALUE - 8`
   bytes) now counts as that, so a body over it gets 413 rather than being cut off. A limit that isn't
