@@ -13,10 +13,13 @@ import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCNotification
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
 import io.modelcontextprotocol.kotlin.sdk.types.McpJson
 import io.modelcontextprotocol.kotlin.sdk.types.Method
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -39,10 +42,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Serves both MCP eras for [server] over one newline-delimited JSON-RPC stream, in place of the SDK's
- * `StdioServerTransport`. Suspends until [input] ends (the client closed stdin).
+ * `StdioServerTransport`. Suspends until [input] ends (the client closed stdin) or the caller cancels it.
  *
  * Each line is routed on its own:
  * - a modern request (`server/discover`, or any request whose `params._meta` carries
@@ -57,7 +61,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * A line that is not JSON gets a -32700 error, and JSON that is not a JSON-RPC message gets -32600; the
  * SDK transport drops both silently. A line longer than [maxLineLength] bytes (4 MiB by default, not
- * counting its newline) gets -32600 with a `null` id and is skipped without being held in memory, so a
+ * counting its newline; `Long.MAX_VALUE` for no limit) gets -32600 with a `null` id and is skipped without being held in memory, so a
  * client cannot make the server buffer an endless line. Blank lines are skipped. Writes are serialized, one message per
  * line. Nothing else may write to [output]: send logs to stderr, and turn off kotlin-logging's startup
  * banner (`KotlinLoggingConfiguration.logStartupMessage = false`), which the SDK's logging would
@@ -67,7 +71,12 @@ import java.util.concurrent.ConcurrentHashMap
  * SDK transport does at EOF. [bridge] is closed too, which stops the tasks of an installed Tasks
  * extension: on stdio the bridge serves this one client. For the same reason modern requests reach the
  * bridge with no `caller`: the process's only client is the caller. A failure to write to [output] ends
- * the function with that exception.
+ * the function with that exception. Any other failure while the bridge serves a modern request answers
+ * that request with -32603 and the stream goes on.
+ *
+ * Cancelling the function cleans up the same way at once, without waiting for another line. [input] is
+ * read on a thread of its own, and a read blocked there (on `System.in`, which ignores interrupts) stays
+ * blocked until the next line or EOF; that thread then ends without handling the line.
  */
 public suspend fun serveDualEraStdio(
     server: Server,
@@ -82,11 +91,14 @@ public suspend fun serveDualEraStdio(
     val legacy = LegacyStdioTransport(writer)
     val session = server.createSession(legacy)
     val inFlight = ConcurrentHashMap<JsonElement, Job>()
+    // Hands over one line at a time; closed at EOF, or with the read's failure.
+    val lines = Channel<InputLine>()
+    var reader: Job? = null
     try {
         configureLegacySession(session)
-        while (true) {
-            val line = when (val read = runInterruptible(Dispatchers.IO) { input.readBoundedLine(maxLineLength) }) {
-                null -> break
+        reader = readLines(input, maxLineLength, lines)
+        for (read in lines) {
+            val line = when (read) {
                 InputLine.TooLong -> {
                     writer.write(rpcError(null, ModernErrorCodes.INVALID_REQUEST, "Invalid request: the line is longer than $maxLineLength bytes").toString())
                     continue
@@ -99,10 +111,19 @@ public suspend fun serveDualEraStdio(
                 is Frame.ModernRequest -> {
                     val job = launch(start = CoroutineStart.LAZY) {
                         try {
-                            when (val reply = bridge.handle(line, headers = null) { writer.write(it.toString()) }) {
-                                is ModernReply.Response -> writer.write(reply.message.toString())
-                                ModernReply.Accepted -> Unit
+                            val answer = try {
+                                when (val reply = bridge.handle(line, headers = null) { writer.write(it.toString()) }) {
+                                    is ModernReply.Response -> reply.message
+                                    ModernReply.Accepted -> null
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // A failed write ends the function; anything else fails only this request.
+                                if (writer.failed) throw e
+                                rpcError(frame.id, ModernErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message ?: e::class.simpleName}")
                             }
+                            answer?.let { writer.write(it.toString()) }
                         } finally {
                             inFlight.remove(frame.id, coroutineContext.job)
                         }
@@ -123,6 +144,8 @@ public suspend fun serveDualEraStdio(
             }
         }
     } finally {
+        reader?.cancel()
+        lines.cancel()
         inFlight.values.forEach { it.cancel() }
         withContext(NonCancellable) {
             session.close()
@@ -190,16 +213,47 @@ private fun rpcError(id: JsonElement?, code: Int, message: String): JsonObject =
     )
 }
 
+/**
+ * Reads [input] into [lines] on a coroutine of its own, outside the caller's scope: a read blocked on
+ * stdin (whose `FileInputStream` ignores interrupts) must not keep that scope from finishing. Once [lines]
+ * is cancelled, the reader ends as soon as its current read returns, dropping what it read.
+ */
+private fun readLines(input: Source, maxLineLength: Long, lines: Channel<InputLine>): Job =
+    CoroutineScope(Dispatchers.IO + CoroutineName("kt-mcpx stdin reader")).launch {
+        try {
+            while (true) {
+                val read = runInterruptible { input.readBoundedLine(maxLineLength) } ?: break
+                lines.send(read)
+            }
+            lines.close()
+        } catch (e: Throwable) {
+            // A failed read reaches the serving loop; after a cancel nobody receives it.
+            lines.close(e)
+        }
+    }
+
 /** Writes one message per line; concurrent writers never interleave. */
 private class LineWriter(private val sink: Sink) {
     private val mutex = Mutex()
 
+    /** Whether a write has failed, which ends the serving function. */
+    @Volatile
+    var failed = false
+        private set
+
     suspend fun write(line: String) {
         mutex.withLock {
-            withContext(Dispatchers.IO) {
-                sink.writeString(line)
-                sink.writeString("\n")
-                sink.flush()
+            try {
+                withContext(Dispatchers.IO) {
+                    sink.writeString(line)
+                    sink.writeString("\n")
+                    sink.flush()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                failed = true
+                throw e
             }
         }
     }

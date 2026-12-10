@@ -38,6 +38,15 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   resources left those resources counted, and the session open when no other stream was. A later
   stream on the same resource then got no `resources/updated`. A listener session that failed to start
   stayed among `server.sessions` too. Both are now cleaned up.
+- `kt-mcpx-stdio`: cancelling `serveDualEraStdio` waited for the client's next line or for stdin to
+  close, since a read blocked on `System.in` ignores interrupts. Detached calls and tasks kept running
+  until then. Stdin is now read on a thread of its own, so cancelling, or a failed write, closes the
+  session and the bridge at once. A read still blocked there ends with the next line or EOF and handles
+  nothing.
+- `kt-mcpx-stdio`: a failure while the bridge served a modern request ended the whole stdio session. That
+  request now gets -32603, and the stream goes on. A failed write still ends the function.
+- `kt-mcpx-stdio`: `maxLineLength = Long.MAX_VALUE` was accepted, then failed on the first line read. It
+  now means no limit.
 
 - `kt-mcpx-tasks`: calls that started together could make more than `maxTasks` tasks, since each one
   checked for room before its creation window and took it after. A call now holds its place from the
