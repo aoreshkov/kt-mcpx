@@ -9,6 +9,7 @@ import app.oreshkov.ktmcpx.testing.ModernTestTransport
 import app.oreshkov.ktmcpx.testing.ToolProbe
 import app.oreshkov.ktmcpx.testing.withModernStdioClient
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -31,6 +32,25 @@ class StdioContractTest {
                 report.assertPassed()
                 assertTrue(report.checks.none { "HTTP" in it.name || "Mcp-" in it.name }, report.toString())
                 assertTrue(report.checks.any { it.name.startsWith("tasks/get of an unknown task") }, report.toString())
+            }
+        }
+    }
+
+    @Test
+    fun `the contract kit waits in real time under runTest`() = runTest(timeout = 30.seconds) {
+        val server = fixtureServer()
+        withModernStdioClient(server, fixtureBridge(server)) { client ->
+            ModernContract.verify(client, ToolProbe("test_simple_text")).assertPassed()
+        }
+    }
+
+    @Test
+    fun `the probe check fails when the tool reports isError`() = runBlocking {
+        withTimeout(30.seconds) {
+            withModernStdioClient(fixtureServer()) { client ->
+                val failures = ModernContract.verify(client, ToolProbe("test_error_handling")).failures
+                assertEquals(listOf("tools/call of test_error_handling answers in the modern envelope"), failures.map { it.name })
+                assertTrue("the probe tool reported isError" in failures.single().detail, failures.single().detail)
             }
         }
     }
