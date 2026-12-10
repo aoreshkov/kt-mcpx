@@ -33,6 +33,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
@@ -57,6 +58,7 @@ import kotlinx.serialization.json.put
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.Channels
+import java.nio.channels.ClosedByInterruptException
 import java.nio.channels.Pipe
 import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.cancellation.CancellationException
@@ -429,8 +431,12 @@ class DualEraStdioTest {
                     params = JsonObject(params + ("taskId" to JsonPrimitive(taskIds.getOrPut(id) { tasks.last() })))
                 }
                 if (method == "tasks/update") {
-                    // Claude Code answered once tasks/get showed the questions: wait for them, as a replay is faster.
-                    awaitTask(params["taskId"]!!.jsonPrimitive.content, taskMeta) { it != "working" }
+                    // Claude Code answered once tasks/get showed the questions: wait for every one this update
+                    // answers, as a replay is faster. An answer to a question not yet asked would be dropped.
+                    val answering = params["inputResponses"]!!.jsonObject.keys
+                    awaitTask(params["taskId"]!!.jsonPrimitive.content, taskMeta) { task ->
+                        (task["inputRequests"] as? JsonObject)?.keys?.containsAll(answering) == true
+                    }
                 }
                 val request = JsonObject(captured + ("params" to params))
                 send(request.toString())
@@ -454,7 +460,7 @@ class DualEraStdioTest {
             assertTrue(errors.values.all { it.errorCode == ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY }, errors.toString())
 
             // multi_input, confirm_delete, failing_job, protocol_error_job and test_tool_with_task, as they end.
-            val ended = tasks.map { awaitTask(it, taskMeta) { status -> status != "working" && status != "input_required" } }
+            val ended = tasks.map { awaitTask(it, taskMeta) { task -> task["status"]!!.jsonPrimitive.content !in setOf("working", "input_required") } }
             assertEquals(listOf("completed", "completed", "completed", "failed", "completed"), ended.map { it["status"]!!.jsonPrimitive.content })
             assertEquals("first={\"name\":\"name1\"}, second={\"confirm\":true}", contentText(ended[0]["result"]!!.jsonObject))
             assertEquals("delete: Accept, confirm=true", contentText(ended[1]["result"]!!.jsonObject))
@@ -652,8 +658,8 @@ private class StdioSession(private val pipes: Pipes, private val received: Chann
 
     private var polls = 0
 
-    /** Polls `tasks/get` for [taskId], sent with [meta], until [done] accepts its status; its last answer. */
-    suspend fun awaitTask(taskId: String, meta: JsonElement, done: (String) -> Boolean): JsonObject {
+    /** Polls `tasks/get` for [taskId], sent with [meta], until [done] accepts the task; its last answer. */
+    suspend fun awaitTask(taskId: String, meta: JsonElement, done: (JsonObject) -> Boolean): JsonObject {
         while (true) {
             val id = "poll-${polls++}"
             send(request(id, "tasks/get", buildJsonObject {
@@ -661,7 +667,7 @@ private class StdioSession(private val pipes: Pipes, private val received: Chann
                 put("_meta", meta)
             }))
             val task = responseTo(id).result
-            if (done(task["status"]!!.jsonPrimitive.content)) return task
+            if (done(task)) return task
             delay(20.milliseconds)
         }
     }
@@ -710,7 +716,13 @@ private fun serve(
 
 private fun CoroutineScope.readLines(pipes: Pipes, into: Channel<JsonObject>): Job = launch {
     while (true) {
-        val line = runInterruptible(Dispatchers.IO) { pipes.clientIn.readLine() } ?: break
+        val line = try {
+            runInterruptible(Dispatchers.IO) { pipes.clientIn.readLine() }
+        } catch (e: ClosedByInterruptException) {
+            // Interrupted because the test was cancelled (a timeout, say): report that, not the interrupt.
+            ensureActive()
+            throw e
+        } ?: break
         into.send(Json.parseToJsonElement(line).jsonObject)
     }
     into.close()
