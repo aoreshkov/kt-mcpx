@@ -155,7 +155,7 @@ public interface DetachedCall {
 
     /**
      * Answers the held question [key] with [result] (the result of the server's request). Returns
-     * `false` when no such question is waiting.
+     * `false` when no such question is waiting, as once the call has ended.
      */
     public suspend fun answer(key: String, result: JsonObject): Boolean
 

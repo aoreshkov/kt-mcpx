@@ -278,6 +278,8 @@ internal class DetachedSession(
 
     override suspend fun answer(key: String, result: JsonObject): Boolean {
         val question = synchronized(lock) {
+            // An ended call waits for nothing, even if it ended while a question was held.
+            if (mutableState.value is DetachedState.Ended) return false
             held.remove(key)?.also { publishHeld() }
         } ?: return false
         transport.deliver(rpcResult(McpIdJson.encode(question.requestId), result).toRpcMessage())
@@ -317,10 +319,11 @@ internal class DetachedSession(
         mutableState.value = DetachedState.Running(held.mapValuesTo(LinkedHashMap()) { it.value.inputRequest }, statusMessage)
     }
 
-    /** Moves to [end] unless the call already ended. */
+    /** Moves to [end] unless the call already ended, and drops the held questions. */
     private fun finish(end: DetachedState.Ended) {
         synchronized(lock) {
             if (mutableState.value !is DetachedState.Ended) mutableState.value = end
+            held.clear()
         }
     }
 

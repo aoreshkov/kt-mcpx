@@ -48,10 +48,10 @@ import kotlin.time.Duration.Companion.seconds
 
 /** Owns one listen filter field, and throws when a stream asks for it. */
 @OptIn(KtMcpxExtensionApi::class)
-private class ThrowingListener : BridgeExtension {
+private class ThrowingListener(private val filtersThrow: Boolean = false) : BridgeExtension {
     override val id: String get() = "test/throwing-listener"
     override val methods: Map<String, String?> get() = emptyMap()
-    override val listenFilters: Set<String> get() = setOf(FILTER)
+    override val listenFilters: Set<String> get() = if (filtersThrow) error("The filters broke") else setOf(FILTER)
 
     override suspend fun handle(request: ExtensionRequest): ExtensionReply = error("No methods")
 
@@ -227,6 +227,18 @@ class SubscriptionsTest {
         val stream = listen(bridge, buildJsonObject { put("toolsListChanged", true) })
         assertEquals("notifications/subscriptions/acknowledged", stream.next().string("method"))
         stream.reply.cancel()
+    }
+
+    @Test
+    fun `an extension whose listenFilters throws answers -32603`() = runBlocking {
+        val bridge = ModernBridge(server()) { install(ThrowingListener(filtersThrow = true)) }
+
+        val failed = withTimeout(5.seconds) {
+            bridge.handle(body("subscriptions/listen", buildJsonObject { put("notifications", buildJsonObject { put("toolsListChanged", true) }) }), null)
+        }.response
+
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, failed.code)
+        assertEquals("Internal error: The filters broke", failed.error["message"]!!.jsonPrimitive.content)
     }
 
     @Test
