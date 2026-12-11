@@ -35,8 +35,10 @@ import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import io.modelcontextprotocol.kotlin.sdk.types.ToolExecution
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import io.modelcontextprotocol.kotlin.sdk.types.UrlElicitationRequiredException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -331,6 +333,36 @@ class TasksTest {
         assertEquals("task", bridge.tool("required_fast").result.string("resultType"))
         assertEquals(ModernErrorCodes.INTERNAL_ERROR, bridge.tool("required_fast").code)
         assertEquals("slept 0.2", bridge.tool("slow", seconds = 0.2).result.text)
+    }
+
+    @Test
+    fun `a full table makes room at once when a task expires, and expiry cancels a running task`() = runBlocking {
+        val now = AtomicReference(Instant.parse("2026-12-01T10:00:00Z"))
+        val config = TasksConfig().apply {
+            ttl = 10.minutes
+            maxTasks = 1
+            creationWindow = 100.milliseconds
+        }
+        val cancelled = CompletableDeferred<Unit>()
+        val server = server().apply {
+            taskTool("held", TaskSupport.Required) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+        }
+        // The background sweep runs once a minute of real time, so only reserve() can free the place here.
+        val bridge = ModernBridge(server) { install(TaskExtension(config) { now.get() }) }
+        val held = bridge.tool("held").result
+        assertEquals("working", held.string("status"))
+        assertEquals(ModernErrorCodes.INTERNAL_ERROR, bridge.tool("required_fast").code)
+
+        now.set(Instant.parse("2026-12-01T10:10:00Z"))
+        assertEquals("task", bridge.tool("required_fast").result.string("resultType"))
+        withTimeout(5.seconds) { cancelled.await() }
+        assertEquals(ModernErrorCodes.INVALID_PARAMS, bridge.call("tasks/get", task(held.string("taskId")!!)).code)
     }
 
     @Test

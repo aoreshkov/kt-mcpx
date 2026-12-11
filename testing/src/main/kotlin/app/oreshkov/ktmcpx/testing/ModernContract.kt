@@ -9,12 +9,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
 
-/** A tool the contract kit calls, with arguments that make it succeed. */
+/** A tool the contract kit calls, with arguments that make it succeed: a result with `isError: true` fails. */
 public class ToolProbe(public val name: String, public val arguments: JsonObject = JsonObject(emptyMap()))
 
 /** One contract check and how it went. */
@@ -124,7 +125,13 @@ public object ModernContract {
                 val headers = target.paramHeadersFor(probe.name, probe.arguments)
                 val response = target.send("tools/call", toolCall(probe.name, probe.arguments), headers = headers)
                 val result = response.result ?: return@check "expected a result, got HTTP ${response.status}: ${response.text}"
-                listOfNotNull(expectStatus(response, 200), expectComplete(result), expectServerInfo(result)).firstOrNull()
+                listOfNotNull(
+                    expectStatus(response, 200),
+                    expectComplete(result),
+                    expectServerInfo(result),
+                    "the probe tool reported isError: ${result["content"]}"
+                        .takeIf { (result["isError"] as? JsonPrimitive)?.booleanOrNull == true },
+                ).firstOrNull()
             }
         }
 

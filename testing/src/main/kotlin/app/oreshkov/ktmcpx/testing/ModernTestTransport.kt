@@ -81,8 +81,8 @@ public class ModernHttpTestTransport(
  *
  * Calls run one at a time, so every line that arrives between a request and its response belongs to that
  * answer, as do lines that arrived while no call was running (a notification the server sent late shows
- * up in the next answer). A request waits up to [timeout] for its response; a notification returns at
- * once with no messages.
+ * up in the next answer). A request waits up to [timeout] of real time for its response, also under
+ * `runTest`; a notification returns at once with no messages.
  */
 public class ModernStdioTestTransport(
     scope: CoroutineScope,
@@ -126,11 +126,15 @@ public class ModernStdioTestTransport(
         val received = drain().toMutableList()
         if (received.none { it.isResponseTo(awaited) }) {
             val answered = try {
-                withTimeoutOrNull(timeout) {
-                    while (true) {
-                        val message = lines.receive()
-                        received += message
-                        if (message.isResponseTo(awaited)) break
+                // The server answers in real time, so the wait does too: under runTest a timeout in the
+                // caller's context would fire at once, as soon as the test scheduler went idle.
+                withContext(Dispatchers.Default) {
+                    withTimeoutOrNull(timeout) {
+                        while (true) {
+                            val message = lines.receive()
+                            received += message
+                            if (message.isResponseTo(awaited)) break
+                        }
                     }
                 }
             } catch (e: ClosedReceiveChannelException) {
