@@ -118,6 +118,37 @@ class InputRequiredTest {
     }
 
     @Test
+    fun `a _meta that changes from run to run keeps the key, and reaches the client`() = runBlocking {
+        val runs = AtomicInteger()
+        val bridge = ModernBridge(
+            testServer {
+                addTool("traced", "Asks with a fresh trace id on every run.") {
+                    val answer = createElicitation(
+                        ElicitRequest(
+                            ElicitRequestFormParams(
+                                message = "Your name?",
+                                requestedSchema = ElicitRequestParams.RequestedSchema(properties = mapOf("name" to StringSchema()), required = listOf("name")),
+                                meta = RequestMeta(buildJsonObject { put("trace", "run-${runs.incrementAndGet()}") }),
+                            ),
+                        ),
+                    )
+                    CallToolResult(content = listOf(TextContent("Hi ${answer.content?.string("name")}")))
+                }
+            },
+        )
+
+        val first = bridge.handle(call("traced"), null).response
+        val (key, request) = first.inputRequests.entries.single()
+        assertEquals("run-1", request.jsonObject["params"]!!.jsonObject["_meta"]!!.jsonObject.string("trace"))
+
+        val second = bridge.handle(call("traced", mapOf(key to accept("name" to "Carol")), first.requestState), null).response
+
+        assertEquals("complete", second.result.string("resultType"), second.result.toString())
+        assertEquals("Hi Carol", second.text)
+        assertEquals(2, runs.get())
+    }
+
+    @Test
     fun `questions asked concurrently share one result`() = runBlocking {
         val bridge = ModernBridge(
             testServer {
