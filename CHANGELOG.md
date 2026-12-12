@@ -79,6 +79,10 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 - `kt-mcpx-core`: a detached call (a task) whose handler threw `UrlElicitationRequiredException`
   failed with a message saying URL elicitations work only on `tools/call`, which it was. The message
   now says that no request is left to carry the elicitation, and to ask with `createElicitation`.
+- `kt-mcpx-core`: the default key of an input request was a digest of its params with their `_meta`.
+  A handler that put something new there on every run, such as a trace id, got a new key each round,
+  so the client's answer never matched and the question was asked again forever. The digest now leaves
+  `_meta` out; the client still gets it with the request.
 - `kt-mcpx-testing`: under `runTest`, `ModernStdioTestTransport` (and so `withModernStdioClient` and
   the `ModernContract` checks on it) gave up on every request at once with "No response … within 10s",
   since its timeout ran on the test's virtual clock while the server answered in real time. It now

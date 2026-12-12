@@ -27,7 +27,9 @@ internal const val REQUEST_STATE: String = "requestState"
  * Names the server-to-client requests of one run, so that a replay of the same handler gets the same
  * keys. A request that carries [ModernInputRequests.KEY_META] in its `_meta` uses that key. Otherwise
  * the key is the method's short name and a digest of its params, with `-2`, `-3`, … for a second and
- * third identical request, so an answer can only ever reach the question it was given for.
+ * third identical request, so an answer can only ever reach the question it was given for. The digest
+ * leaves out `_meta`, which may change from run to run (a trace id, a timestamp) while the question
+ * stays the same, and a URL elicitation's `elicitationId`, which the client never sees.
  */
 internal class InputKeys {
     private val seen = mutableMapOf<String, Int>()
@@ -37,7 +39,7 @@ internal class InputKeys {
         val method = serverRequest.string("method").orEmpty()
         val params = serverRequest.obj("params") ?: EMPTY_OBJECT
         val base = params.obj("_meta")?.string(ModernInputRequests.KEY_META)
-            ?: "${method.substringBefore('/')}-${digest(clientParams(params)).take(DEFAULT_KEY_DIGEST_LENGTH)}"
+            ?: "${method.substringBefore('/')}-${digest(params.without("_meta", "elicitationId")).take(DEFAULT_KEY_DIGEST_LENGTH)}"
         val count = (seen[base] ?: 0) + 1
         seen[base] = count
         return if (count == 1) base else "$base-$count"

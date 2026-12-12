@@ -161,8 +161,8 @@ them on the round that completes it.
 - **A handler must be idempotent up to the point where it asks**: everything before the question
   runs again on every round.
 - Questions asked concurrently (in `async` blocks) within `inputRequestWindow` share one result.
-- Keys stay the same across rounds: the method and a digest of the question. To choose one, put
-  `ModernInputRequests.KEY_META` in the request's `_meta`.
+- Keys stay the same across rounds: the method and a digest of the question, without its `_meta`. To
+  choose one, put `ModernInputRequests.KEY_META` in the request's `_meta`.
 - `requestState` is signed with a random key per bridge. Behind a load balancer, give every instance
   the same key with `requestStateSecret(bytes)`.
 - Claude Code (2.1.335, the latest checked) retries with its answers and the `requestState`, on HTTP and

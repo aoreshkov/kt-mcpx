@@ -55,8 +55,8 @@ public object ModernMetaKeys {
  * question runs once per round. Questions asked concurrently (in `async` blocks) within a short
  * window end up in the same `input_required` result.
  *
- * Each question gets a key that stays the same across rounds: the method and a digest of its params,
- * unless the request's `_meta` names one under [KEY_META]. Naming keys is optional; it only matters to
+ * Each question gets a key that stays the same across rounds: the method and a digest of its params
+ * other than `_meta`, unless the request's `_meta` names one under [KEY_META]. Naming keys is optional; it only matters to
  * clients that expect particular keys.
  */
 public object ModernInputRequests {
