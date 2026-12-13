@@ -1,7 +1,7 @@
 [versions]
 # The JDK every module compiles with (Gradle toolchain, read by the build-logic convention plugins).
 jdk = "25"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # Renders the KDoc that becomes each published module's -javadoc jar (Maven Central requires one).
 dokka = "2.3.0"
 # Writes each published module's CycloneDX SBOM, published next to its jar.
