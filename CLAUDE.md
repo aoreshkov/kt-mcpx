@@ -15,8 +15,9 @@ Analysis and plan documents live in `docs/`, which is private and git-ignored.
 - Published modules (Gradle project name = artifact id, directory short):
   - `core/` (`:kt-mcpx-core`): `ModernBridge`. It validates a modern message, answers `server/discover`
     from a synthetic `initialize`, and runs every other request through a short-lived SDK session.
-    Internals are in `internal/`. The SDK capability messages it recognises for -32021 are pinned by
-    `CapabilityMessagesTest`: an SDK bump that rewords them fails there. SEP-2243 custom headers:
+    Internals are in `internal/`. How it gets the SDK's missing-capability data out of a `tools/call`
+    for -32021 (`keepCapabilityErrors`) is pinned by `CapabilityErrorsTest`: an SDK bump that breaks it
+    fails there. SEP-2243 custom headers:
     `ModernParamHeaders` (public: annotation problems, client-side headers and encoding) and
     `internal/ParamHeaders.kt` (the `tools/call` check against `server.tools[name]`'s schema).
     MRTR: `internal/InputRequests.kt` (stable input keys, the HMAC-signed `requestState`) and the `Ask`

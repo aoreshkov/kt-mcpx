@@ -1,12 +1,16 @@
 package app.oreshkov.ktmcpx
 
 import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
+import io.modelcontextprotocol.kotlin.sdk.shared.RequestHandlerExtra
+import io.modelcontextprotocol.kotlin.sdk.shared.currentRequestHandlerExtra
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.CreateMessageRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CreateMessageRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.ElicitRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.GetPromptResult
 import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceResult
+import io.modelcontextprotocol.kotlin.sdk.types.Method
 import io.modelcontextprotocol.kotlin.sdk.types.Role
 import io.modelcontextprotocol.kotlin.sdk.types.SamplingMessage
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
@@ -16,20 +20,24 @@ import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 /**
- * With strict capabilities (the SDK default), SDK 0.16.0 refuses a request to a client that did not
- * declare the capability before it reaches the transport, and its tool wrapper reports only the text.
- * The bridge recognises that text (`internal/Capabilities.kt`). These cases run the real SDK, so an SDK
- * release that rewords a message fails here, not silently in production.
+ * SDK 0.17.0 refuses a request to a client that did not declare the capability before it reaches the
+ * transport, with what is missing in the error's data. On a handshake session its tool wrapper drops that
+ * data, unless the bridge gets around it (`keepCapabilityErrors` in `internal/Capabilities.kt`). These
+ * cases run the real SDK, so an SDK release that changes this fails here, not silently in production.
  */
-class CapabilityMessagesTest {
+class CapabilityErrorsTest {
     private val empty = JsonObject(emptyMap())
 
     private val server = testServer(
@@ -81,13 +89,12 @@ class CapabilityMessagesTest {
 
     @Test fun roots() = assertMissing("roots", empty, required("roots"))
 
-    @Test fun `form elicitation`() = assertMissing("elicit_form", empty, required("elicitation"))
+    @Test fun `form elicitation`() = assertMissing("elicit_form", empty, required("elicitation", "form"))
 
     @Test fun `URL elicitation`() = assertMissing("elicit_url", required("elicitation", "form"), required("elicitation", "url"))
 
     @Test
     fun `form elicitation to a client that declared only URL mode`() =
-        // The SDK checks only that elicitation is declared; the bridge checks the mode.
         assertMissing("elicit_form", required("elicitation", "url"), required("elicitation", "form"))
 
     @Test
@@ -116,6 +123,59 @@ class CapabilityMessagesTest {
         send(body("resources/read", buildJsonObject { put("uri", "test://roots") }, meta(empty))),
         required("roots"),
     )
+
+    @Test
+    fun `a tool's own error that quotes the SDK's text stays a tool error`() {
+        val quoting = testServer {
+            addTool(Tool(name = "quotes", inputSchema = ToolSchema())) {
+                error("Client did not declare the capabilities required to serve this request")
+            }
+        }
+        val reply = runBlocking { ModernBridge(quoting).handle(toolCall("quotes", meta = meta(empty)), null).response }
+        assertEquals(200, reply.httpStatus, reply.message.toString())
+        assertEquals("true", reply.result["isError"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a tool handler still runs in the context of the handshake request`() {
+        // The bridge passes the SDK's tools/call handler another RequestHandlerExtra; the tool must not see it.
+        var seen: RequestHandlerExtra? = null
+        val server = testServer {
+            addTool(Tool(name = "context", inputSchema = ToolSchema())) { request ->
+                seen = currentRequestHandlerExtra()
+                CallToolResult(content = listOf(TextContent(request.params.meta?.json.toString())))
+            }
+        }
+        val declared = required("sampling")
+        val meta = meta(declared, extra = mapOf("progressToken" to JsonPrimitive("p-1")))
+        val reply = runBlocking { ModernBridge(server).handle(toolCall("context", meta = meta), null).response }
+
+        val forwardedMeta = buildJsonObject { put("progressToken", "p-1") }
+        assertEquals(forwardedMeta.toString(), reply.result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals("2025-11-25", seen!!.protocolVersion)
+        assertEquals(forwardedMeta, seen!!.meta?.json)
+        assertNotNull(seen!!.clientCapabilities.sampling)
+        assertNull(seen!!.clientCapabilities.roots)
+    }
+
+    @Test
+    fun `a per-session tools-call handler installed on connect still answers`() {
+        var ids: Pair<Any, Any?>? = null
+        val server = testServer {
+            onConnect {
+                sessions.values.forEach { session ->
+                    session.setRequestHandler<CallToolRequest>(Method.Defined.ToolsCall) { request, extra ->
+                        ids = extra.requestId to currentRequestHandlerExtra()?.requestId
+                        CallToolResult(content = listOf(TextContent("own ${request.params.name}")))
+                    }
+                }
+            }
+        }
+        val reply = runBlocking { ModernBridge(server).handle(toolCall("echo", meta = meta(empty)), null).response }
+
+        assertEquals("own echo", reply.result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals(ids!!.first, ids!!.second)
+    }
 
     @Test
     fun `with the capability declared it is not -32021`() {

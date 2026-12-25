@@ -249,6 +249,29 @@ class TasksTest {
     }
 
     @Test
+    fun `asking for an undeclared capability is -32021, within the creation window and in a task`() = runBlocking {
+        val server = server().apply {
+            taskTool("roots_now", TaskSupport.Optional) { text("${listRoots().roots.size}") }
+            taskTool("roots_later", TaskSupport.Optional) {
+                delay(300)
+                text("${listRoots().roots.size}")
+            }
+        }
+        fun bridge(window: Duration) = ModernBridge(server) { installTasks { creationWindow = window } }
+        val roots = buildJsonObject { put("roots", JsonObject(emptyMap())) }
+
+        // A wide window: the call settles as soon as it fails, however slow the machine is.
+        val now = bridge(30.seconds).tool("roots_now")
+        assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, now.code)
+        assertEquals(roots, now.error["data"]!!.jsonObject["requiredCapabilities"])
+
+        val bridge = bridge(100.milliseconds)
+        val failed = bridge.awaitStatus(bridge.tool("roots_later").result.string("taskId")!!, "failed")["error"]!!.jsonObject
+        assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, failed["code"]!!.jsonPrimitive.int)
+        assertEquals(roots, failed["data"]!!.jsonObject["requiredCapabilities"])
+    }
+
+    @Test
     fun `tasks-update may answer one question at a time`() = runBlocking {
         val bridge = bridge()
         val taskId = bridge.tool("two_questions").result.string("taskId")!!

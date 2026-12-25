@@ -350,7 +350,7 @@ private fun Server.taskTool(
 /**
  * Gives a legacy client time to open its GET stream before the tool asks it something or reports to it.
  *
- * SDK 0.16.0's `mcpStreamableHttp` answers in JSON mode, so a request the server sends while handling a
+ * SDK 0.17.0's `mcpStreamableHttp` answers in JSON mode, so a request the server sends while handling a
  * call (sampling, elicitation), and a notification about the call (progress, logs), goes out on the
  * client's standalone GET stream, and is dropped without an error if that stream is not open yet. A
  * client may open it after `notifications/initialized` without waiting, then call the tool at once (the

@@ -1,12 +1,15 @@
 package app.oreshkov.ktmcpx
 
 import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
+import io.modelcontextprotocol.kotlin.sdk.shared.currentRequestHandlerExtra
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.CompleteRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CompleteResult
 import io.modelcontextprotocol.kotlin.sdk.types.CreateMessageRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CreateMessageRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.EmptyJsonObject
+import io.modelcontextprotocol.kotlin.sdk.types.ListRootsRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ListRootsResult
 import io.modelcontextprotocol.kotlin.sdk.types.LoggingLevel
 import io.modelcontextprotocol.kotlin.sdk.types.LoggingMessageNotification
 import io.modelcontextprotocol.kotlin.sdk.types.LoggingMessageNotificationParams
@@ -211,11 +214,24 @@ class ModernBridgeTest {
 
     @Test
     fun `a request that needs an undeclared capability is -32021 without strict SDK capabilities`() = runBlocking {
+        val server = testServer(enforceStrictCapabilities = false) {
+            addTool(name = "sample", description = "Asks for sampling.") { sampleHello() }
+        }
+
+        val reply = ModernBridge(server).handle(toolCall("sample"), null).response
+
+        assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, reply.code)
+        assertEquals(400, reply.httpStatus)
+    }
+
+    @Test
+    fun `a question sent past the SDK's capability check is -32021 and ends the handler`() = runBlocking {
         val handlerEnded = CompletableDeferred<Throwable?>()
         val server = testServer(enforceStrictCapabilities = false) {
-            addTool(name = "sample", description = "Asks for sampling.") {
+            addTool(name = "roots", description = "Asks for roots through the request context.") {
                 try {
-                    sampleHello()
+                    currentRequestHandlerExtra()!!.sendRequest<ListRootsResult>(ListRootsRequest())
+                    CallToolResult(content = listOf(TextContent("unreachable")))
                 } catch (e: Throwable) {
                     handlerEnded.complete(e)
                     throw e
@@ -223,11 +239,28 @@ class ModernBridgeTest {
             }
         }
 
-        val reply = ModernBridge(server).handle(toolCall("sample"), null).response
+        val reply = ModernBridge(server).handle(toolCall("roots"), null).response
 
         assertEquals(ModernErrorCodes.MISSING_REQUIRED_CLIENT_CAPABILITY, reply.code)
         // The bridge aborts the call and closes the session, which cancels the waiting handler.
         assertTrue(withTimeout(5.seconds) { handlerEnded.await() } is CancellationException)
+    }
+
+    @Test
+    fun `the SDK's Skills extension is not advertised, since its methods are not served`() = runBlocking {
+        val skills = "io.modelcontextprotocol/skills" to EmptyJsonObject
+        val other = "com.example/other" to EmptyJsonObject
+        suspend fun discovered(extensions: Map<String, JsonObject>): JsonObject {
+            val server = testServer(capabilities = ServerCapabilities(
+                    tools = ServerCapabilities.Tools(),
+                    resources = ServerCapabilities.Resources(), // Skills needs it
+                    extensions = extensions,
+                ))
+            return ModernBridge(server).handle(body("server/discover"), null).response.result["capabilities"]!!.jsonObject
+        }
+
+        assertNull(discovered(mapOf(skills))["extensions"])
+        assertEquals(setOf(other.first), discovered(mapOf(skills, other))["extensions"]!!.jsonObject.keys)
     }
 
     @Test

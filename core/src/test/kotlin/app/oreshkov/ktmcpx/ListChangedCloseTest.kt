@@ -28,7 +28,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * SDK 0.16.0 clears a closing session's connection before it cancels the session's notification job, so
+ * SDK 0.17.0 clears a closing session's connection before it cancels the session's notification job, so
  * a `list_changed` being delivered while the session closes throws "Not connected" as an uncaught
  * exception. A call that changes a list starts such a delivery on its own session, so the synthetic
  * session waits for it to arrive before closing.

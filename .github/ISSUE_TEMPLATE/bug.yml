@@ -22,7 +22,7 @@ body:
     id: sdk
     attributes:
       label: Kotlin SDK and Ktor versions
-      placeholder: SDK 0.16.0, Ktor 3.x
+      placeholder: SDK 0.17.0, Ktor 3.x
     validations:
       required: true
 

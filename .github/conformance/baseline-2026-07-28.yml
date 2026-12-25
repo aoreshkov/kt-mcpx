@@ -1,5 +1,5 @@
 # Expected failures of `conformance server --requirements 2026-07-28` against the fixture server's
-# modern route (kt-mcpx's bridge in front of an SDK 0.16.0 server).
+# modern route (kt-mcpx's bridge in front of an SDK 0.17.0 server).
 #
 # A failing scenario that is not listed here fails CI, and so does a listed one that starts passing
 # ("stale baseline"), so the list shrinks as features land. Every required scenario passes.
@@ -9,5 +9,5 @@ server: []
 # pass: the fixture server installs kt-mcpx-tasks.
 #
 # Run but never scored, and failing, so not listed (the baseline check ignores them):
-# - json-schema-2020-12 (pending): SDK 0.16.0's ToolSchema has no additionalProperties, allOf/anyOf
+# - json-schema-2020-12 (pending): SDK 0.17.0's ToolSchema has no additionalProperties, allOf/anyOf
 #   or if/then/else, so an SDK-registered tool cannot carry the scenario's input schema.

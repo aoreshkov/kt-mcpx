@@ -1,7 +1,14 @@
 package app.oreshkov.ktmcpx.internal
 
 import app.oreshkov.ktmcpx.ModernErrorCodes
-import kotlinx.serialization.json.JsonArray
+import app.oreshkov.ktmcpx.ModernMetaKeys
+import app.oreshkov.ktmcpx.ModernProtocol
+import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
+import io.modelcontextprotocol.kotlin.sdk.shared.RequestHandlerExtra
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
+import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
+import io.modelcontextprotocol.kotlin.sdk.types.Method
+import io.modelcontextprotocol.kotlin.sdk.types.Request
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -23,13 +30,13 @@ internal class RequiredCapability(val required: JsonObject, private val label: S
 
     /**
      * The capability to report when a request that needs this one goes to a client with
-     * [clientCapabilities], or `null` when the client declared it. Form-mode [ELICITATION] also needs
-     * form mode: a client that declared only URL mode (`{"elicitation": {"url": {}}}`) lacks
-     * [ELICITATION_FORM]. `elicitation: {}` with no mode keys still means form mode.
+     * [clientCapabilities], or `null` when the client declared it. A missing form-mode [ELICITATION] is
+     * reported as [ELICITATION_FORM], as the SDK does; a client that declared only URL mode
+     * (`{"elicitation": {"url": {}}}`) lacks it too. `elicitation: {}` with no mode keys means form mode.
      */
     fun missingFrom(clientCapabilities: JsonObject): RequiredCapability? = when {
+        this === ELICITATION && (isMissingFrom(clientCapabilities) || declaresOnlyUrlElicitation(clientCapabilities)) -> ELICITATION_FORM
         isMissingFrom(clientCapabilities) -> this
-        this === ELICITATION && declaresOnlyUrlElicitation(clientCapabilities) -> ELICITATION_FORM
         else -> null
     }
 
@@ -52,6 +59,15 @@ internal class RequiredCapability(val required: JsonObject, private val label: S
             val inner = if (sub == null) EMPTY_OBJECT else buildJsonObject { put(sub, EMPTY_OBJECT) }
             return RequiredCapability(buildJsonObject { put(capability, inner) }, if (sub == null) capability else "$capability.$sub")
         }
+
+        /** [required] as the SDK reports it, labelled with its paths: `sampling.tools`. */
+        fun of(required: JsonObject): RequiredCapability = RequiredCapability(
+            required,
+            required.entries.joinToString { (capability, value) ->
+                val subs = (value as? JsonObject)?.keys.orEmpty()
+                if (subs.isEmpty()) capability else subs.joinToString { "$capability.$it" }
+            },
+        )
 
         /** Whether [declared] has every key of [required], recursively. */
         private fun covers(declared: JsonObject, required: JsonObject): Boolean = required.all { (key, value) ->
@@ -77,41 +93,48 @@ internal fun capabilityFor(serverRequest: JsonObject): RequiredCapability? {
 }
 
 /**
- * The messages SDK 0.16.0 produces when a handler asks the client for something it did not declare,
- * with strict capabilities on (the `ServerOptions` default). The SDK raises them before anything
- * reaches the transport, and its tool wrapper turns them into an `isError` result, so the text is all
- * the bridge can see. `CapabilityMessagesTest` pins them; an SDK bump that rewords them fails there.
+ * The capability an SDK answer says was missing, or `null` when it says nothing of the kind or the client
+ * did declare it. The SDK raises -32021 with `data.requiredCapabilities` before anything reaches the
+ * transport, and sends it to a handshake session as -32603 with the same data. For a `tools/call` that
+ * needs [keepCapabilityErrors]. `CapabilityErrorsTest` pins this.
  */
-private val SDK_CAPABILITY_MESSAGES: List<Pair<String, RequiredCapability>> = listOf(
-    "Client does not support sampling (required for sampling/createMessage)" to RequiredCapability.SAMPLING,
-    "Client does not support listing roots (required for roots/list)" to RequiredCapability.ROOTS,
-    "Client does not support elicitation (required for elicitation/create)" to RequiredCapability.ELICITATION,
-    "Client did not advertise elicitation.url capability; cannot send a URL-mode elicitation." to RequiredCapability.ELICITATION_URL,
-    "Client did not advertise sampling.tools capability; cannot send tools/toolChoice in sampling/createMessage request." to
-        RequiredCapability.SAMPLING_TOOLS,
-)
-
-/** The SDK's own message for a missing [capability]; for tests. */
-internal fun sdkCapabilityMessage(capability: RequiredCapability): String =
-    SDK_CAPABILITY_MESSAGES.first { it.second === capability }.first
+internal fun missingCapabilityIn(answer: JsonObject, clientCapabilities: JsonObject): RequiredCapability? =
+    answer.obj("error")?.obj("data")?.obj("requiredCapabilities")
+        ?.takeIf { it.isNotEmpty() }
+        ?.let(RequiredCapability::of)
+        ?.takeIf { it.isMissingFrom(clientCapabilities) }
 
 /**
- * The capability an SDK answer says was missing, if the answer failed only because of that: a
- * `tools/call` `isError` result whose single text is the SDK wrapper's "Error executing tool …: <message>",
- * or a JSON-RPC error with that message (prompts, resources). `null` when nothing matches, or when the
- * client did declare the capability, so a handler's own error that happens to quote the text stays.
+ * Makes [session] answer the `tools/call` [request] with a JSON-RPC error when its handler needs a
+ * capability the client did not declare.
+ *
+ * On a handshake request the SDK's `tools/call` handler turns that failure into an `isError` result whose
+ * text doesn't name the capability; on a 2026-07-28 request it lets the error through. It tells the two
+ * apart by the [RequestHandlerExtra] it is passed, while everything the tool handler does (asking the
+ * client, logging) goes by the one in the coroutine context. So the session's own handler, the SDK's or
+ * one an adopter installed, is passed the extra of a 2026-07-28 request with the same id, `_meta` and
+ * client state, and runs in the context of the handshake request.
+ *
+ * The extra comes from a `server/discover` on this session, which nothing else asks it: the bridge
+ * answers discovery from `initialize`.
  */
-internal fun missingCapabilityIn(answer: JsonObject, clientCapabilities: JsonObject): RequiredCapability? {
-    val text = answer.obj("error")?.string("message")
-        ?: answer.obj("result")?.takeIf { (it["isError"] as? JsonPrimitive)?.content == "true" }?.let(::singleText)
-        ?: return null
-    return SDK_CAPABILITY_MESSAGES.firstOrNull { (message, _) -> text == message || text.endsWith(": $message") }
-        ?.second
-        ?.takeIf { it.isMissingFrom(clientCapabilities) }
-}
-
-private fun singleText(result: JsonObject): String? {
-    val content = result["content"] as? JsonArray ?: return null
-    val only = content.singleOrNull() as? JsonObject ?: return null
-    return only.takeIf { it.string("type") == "text" }?.string("text")
+internal suspend fun InMemoryServerTransport.keepCapabilityErrors(
+    session: ServerSession,
+    request: JSONRPCRequest,
+    clientCapabilities: JsonObject,
+) {
+    val toolsCall = Method.Defined.ToolsCall
+    if (request.method != toolsCall.value) return
+    val handler = session.requestHandlers[toolsCall.value] ?: return
+    var modernExtra: RequestHandlerExtra? = null
+    session.setRequestHandler<Request>(Method.Defined.ServerDiscover) { _, extra ->
+        modernExtra = extra
+        null
+    }
+    val meta = ((request.params as? JsonObject)?.obj("_meta") ?: EMPTY_OBJECT)
+        .with(ModernMetaKeys.PROTOCOL_VERSION, JsonPrimitive(ModernProtocol.VERSION))
+        .with(ModernMetaKeys.CLIENT_CAPABILITIES, clientCapabilities)
+    exchange(JSONRPCRequest(request.id, Method.Defined.ServerDiscover.value, buildJsonObject { put("_meta", meta) }))
+    val extra = modernExtra ?: return
+    session.setRequestHandler<CallToolRequest>(toolsCall) { _, _ -> handler(request, extra) }
 }
