@@ -8,13 +8,17 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+Built against Kotlin SDK 0.17.
+
 ### Changed
 
-- kt-mcpx is now built against Kotlin SDK 0.17 (0.17.0), and brings what it brings: Ktor 3.6.1,
-  kotlinx-serialization 1.12.0 and kotlinx-io 0.9.2. Bump both together, and see the
-  [SDK's release notes](https://github.com/modelcontextprotocol/kotlin-sdk/releases/tag/0.17.0) for its
-  breaking changes. SDK 0.17 serves plain 2026-07-28 requests itself; the README says when you still need
-  kt-mcpx.
+- kt-mcpx is now built against Kotlin SDK 0.17 (0.17.0), and with the versions that SDK brings: Ktor
+  3.6.1, kotlinx-serialization 1.12.0 and kotlinx-io 0.9.2. Upgrade the SDK and kt-mcpx together, and
+  see the [SDK's release notes](https://github.com/modelcontextprotocol/kotlin-sdk/releases/tag/0.17.0)
+  for its breaking changes. SDK 0.17 serves plain 2026-07-28 requests itself; the README says when you
+  still need kt-mcpx.
 - A `tools/call` for a tool that is not registered now gets -32602, as SDK 0.17 answers it, instead of a
   result with `isError: true`.
 - `kt-mcpx-core`: -32021 for a missing form-mode elicitation now always says
@@ -61,7 +65,6 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   request now gets -32603, and the stream goes on. A failed write still ends the function.
 - `kt-mcpx-stdio`: `maxLineLength = Long.MAX_VALUE` was accepted, then failed on the first line read. It
   now means no limit.
-
 - `kt-mcpx-tasks`: calls that started together could make more than `maxTasks` tasks, since each one
   checked for room before its creation window and took it after. A call now holds its place from the
   start of its window until it ends or becomes a task.
@@ -117,6 +120,9 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
   `dualEra` before its `bridge` lambda, without saying so. A 0.2 call that passed that lambda inside the
   parentheses by position no longer compiles; pass it by name or as a trailing lambda, as the README
   does. 0.2 binaries still link. The order stays as it is.
+- The README is shorter and opens its Usage section with a complete server. How the bridge answers,
+  MRTR, Tasks and the notes on adopting kt-mcpx moved unchanged to
+  [`docs/`](https://github.com/aoreshkov/kt-mcpx/tree/main/docs).
 
 ## [0.3.0] - 2026-12-03
 
@@ -270,7 +276,8 @@ First release, built against Kotlin SDK 0.16.
 - `kt-mcpx-testing`: `ModernTestClient`, the `ModernContract` kit to run against your own endpoints,
   and `CapturedTraffic`, scrubbed Claude Code 2.1.331 requests for compatibility tests.
 
-[Unreleased]: https://github.com/aoreshkov/kt-mcpx/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/aoreshkov/kt-mcpx/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/aoreshkov/kt-mcpx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/aoreshkov/kt-mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/aoreshkov/kt-mcpx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/aoreshkov/kt-mcpx/releases/tag/v0.1.0
