@@ -29,14 +29,14 @@ credentials.
 
 ## Cutting a release
 
-1. `gradle.properties`: set `version` to the release version (no `-SNAPSHOT`), and the installation
-   snippet in `README.md` and its compatibility table to the same version. For a new minor version,
-   also update the supported-versions table in `SECURITY.md`.
+1. `gradle.properties`: set `version` to the release version (no `-SNAPSHOT`), and the Status line,
+   installation snippet and compatibility table in `README.md` to the same version (and SDK version).
+   For a new minor version, also update the supported-versions table in `SECURITY.md`.
 2. `CHANGELOG.md`: move the `Unreleased` entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading dated the
    day you tag, leaving `## [Unreleased]` empty above it, and update the link references at the bottom.
    That section becomes the release notes.
-3. Check locally: `./gradlew build`, both conformance revisions against the fixture server (see the
-   README), and the runtime classpath of each published module
+3. Check locally: `./gradlew build`, both conformance revisions against the fixture server (see
+   `CONTRIBUTING.md`), and the runtime classpath of each published module
    (`./gradlew :kt-mcpx-core:dependencies --configuration runtimeClasspath`, and the same for the
    others): nothing beyond the SDK, Ktor, kotlinx and the other kt-mcpx modules.
    Then check the Kotlin floor the README states: run `./gradlew stage`, and compile a scratch project
