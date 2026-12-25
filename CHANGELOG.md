@@ -10,6 +10,20 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ### Changed
 
+- kt-mcpx is now built against Kotlin SDK 0.17 (0.17.0), and brings what it brings: Ktor 3.6.1,
+  kotlinx-serialization 1.12.0 and kotlinx-io 0.9.2. Bump both together, and see the
+  [SDK's release notes](https://github.com/modelcontextprotocol/kotlin-sdk/releases/tag/0.17.0) for its
+  breaking changes. SDK 0.17 serves plain 2026-07-28 requests itself; the README says when you still need
+  kt-mcpx.
+- A `tools/call` for a tool that is not registered now gets -32602, as SDK 0.17 answers it, instead of a
+  result with `isError: true`.
+- `kt-mcpx-core`: -32021 for a missing form-mode elicitation now always says
+  `requiredCapabilities: {"elicitation": {"form": {}}}`, as the SDK does. It was `{"elicitation": {}}` for
+  a client that declared no elicitation at all.
+- `kt-mcpx-core`: a tool that catches the SDK's missing-capability exception and returns its text as an
+  `isError` result keeps that result. The bridge now goes by the error itself, not its text.
+- `kt-mcpx-core`: `server/discover` leaves out the SDK's experimental Skills extension
+  (`io.modelcontextprotocol/skills`), whose methods the bridge does not serve.
 - `kt-mcpx-core` and `kt-mcpx-testing` now declare kotlinx-coroutines at compile scope in their POMs,
   since their public API uses its types (`DetachedCall.state` is a `StateFlow`, and
   `ModernStdioTestTransport` takes a `CoroutineScope`). `kt-mcpx-ktor`, `kt-mcpx-stdio` and

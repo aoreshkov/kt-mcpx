@@ -170,7 +170,7 @@ internal class DetachedSession(
                 val initializeResult = transport.initializeSession(clientCapabilities, clientInfo ?: DETACHED_CLIENT_INFO)
                 capabilities = initializeResult.obj("capabilities")
                 initialized.complete(initializeResult)
-                end(forward(request))
+                end(forward(session, request))
             } finally {
                 withContext(NonCancellable) {
                     if (registries.changedWithNotice(server, capabilities)) awaitListChanged(listChanged)
@@ -199,8 +199,9 @@ internal class DetachedSession(
         if (isDetached) finish(ended(failure))
     }
 
-    private suspend fun forward(request: JsonObject): SyntheticOutcome = coroutineScope {
+    private suspend fun forward(session: ServerSession, request: JsonObject): SyntheticOutcome = coroutineScope {
         val rpcRequest = request.with("id", McpIdJson.encode(forwardedId)).toRpcMessage() as JSONRPCRequest
+        transport.keepCapabilityErrors(session, rpcRequest, clientCapabilities)
         val reply = async { transport.exchange(rpcRequest) }
         select {
             reply.onAwait { SyntheticOutcome.Answered(it.toJsonObject()) }

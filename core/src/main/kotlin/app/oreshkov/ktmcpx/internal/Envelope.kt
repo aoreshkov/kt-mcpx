@@ -13,8 +13,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
-/** The SDK's resource-not-found code; 2026-07-28 retired it in favour of -32602 (SEP-2164). */
-private const val LEGACY_RESOURCE_NOT_FOUND = -32_002
+/** The SDK's experimental Skills extension (SEP-2640). */
+private const val SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 
 /** The SDK's URL-elicitation-required code; 2026-07-28 retired it (MRTR replaces it). */
 private const val LEGACY_URL_ELICITATION_REQUIRED = -32_042
@@ -23,15 +23,15 @@ private const val LEGACY_URL_ELICITATION_REQUIRED = -32_042
  * The `server/discover` result, built from the synthetic `initialize` result.
  *
  * The capabilities say only what the bridge serves: the legacy `tasks` key is gone from the
- * 2026-07-28 schema. `listChanged` and `subscribe` stay as the server declares them, because
- * `subscriptions/listen` delivers those notifications. Installed [extensions] (id to settings) join
- * `capabilities.extensions`.
+ * 2026-07-28 schema, and the SDK's Skills extension is left out because the bridge forwards none of its
+ * methods (its files are still served by `resources/read`). `listChanged` and `subscribe` stay as the
+ * server declares them, because `subscriptions/listen` delivers those notifications. Installed
+ * [extensions] (id to settings) join `capabilities.extensions`.
  */
 internal fun discoverResult(initializeResult: JsonObject, cache: CachePolicy, extensions: JsonObject = EMPTY_OBJECT): JsonObject {
     var capabilities = (initializeResult.obj("capabilities") ?: EMPTY_OBJECT).without("tasks")
-    if (extensions.isNotEmpty()) {
-        capabilities = capabilities.with("extensions", JsonObject((capabilities.obj("extensions") ?: EMPTY_OBJECT) + extensions))
-    }
+    val advertised = (capabilities.obj("extensions") ?: EMPTY_OBJECT).without(SKILLS_EXTENSION) + extensions
+    capabilities = if (advertised.isEmpty()) capabilities.without("extensions") else capabilities.with("extensions", JsonObject(advertised))
     return buildJsonObject {
         put("resultType", "complete")
         put("supportedVersions", buildJsonArray { ModernProtocol.SUPPORTED_VERSIONS.forEach { add(JsonPrimitive(it)) } })
@@ -98,7 +98,6 @@ internal fun isUrlElicitationRequired(error: JsonObject): Boolean =
 internal fun modernError(error: JsonObject): JsonObject {
     val code = (error["code"] as? JsonPrimitive)?.intOrNull
     return when (code) {
-        LEGACY_RESOURCE_NOT_FOUND -> error.with("code", JsonPrimitive(ModernErrorCodes.INVALID_PARAMS))
         LEGACY_URL_ELICITATION_REQUIRED -> errorObject(
             ModernErrorCodes.INTERNAL_ERROR,
             "The handler needs a URL elicitation, which a 2026-07-28 client can only be given on tools/call, prompts/get or resources/read",

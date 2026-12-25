@@ -31,19 +31,22 @@ bugs and feature requests to [issues](https://github.com/aoreshkov/kt-mcpx/issue
 
 ## When to use it
 
-The Kotlin SDK is adding 2026-07-28 support over several releases. As of 2026-12-03, its
-[milestones](https://github.com/modelcontextprotocol/kotlin-sdk/milestones) place each feature as
+The Kotlin SDK is adding 2026-07-28 support over several releases. As of 2026-12-24, 0.17.0 is out, and
+its [milestones](https://github.com/modelcontextprotocol/kotlin-sdk/milestones) place the rest as
 follows (milestones carry no dates and can move):
 
-| Feature | kt-mcpx | Kotlin SDK milestone |
+| Feature | kt-mcpx | Kotlin SDK |
 |---|---|---|
-| 2026-07-28 and legacy clients on one endpoint, `subscriptions/listen` | 0.1, 0.2 | 0.17.0 |
-| MRTR (`input_required`) | 0.2 | 0.18.0 |
+| 2026-07-28 and legacy clients on one endpoint: tools, prompts, resources, completions | 0.1 | 0.17.0 (released), on stdio and `mcpStatelessStreamableHttp` |
+| The same next to `mcpStreamableHttp`, which keeps legacy sessions | 0.1 | not in 0.17.0 |
+| `subscriptions/listen` | 0.2 | 0.18.0 |
+| MRTR (`input_required`): elicitation, sampling and roots for 2026-07-28 clients | 0.2 | 0.18.0 |
 | Tasks extension | 0.3 | 0.23.0 |
 
-Use kt-mcpx when you need one of these before the SDK release that brings it, on JVM 17 or newer.
+If the first row is all you need, use SDK 0.17 without kt-mcpx. Use kt-mcpx when you need another row
+before the SDK release that brings it, on JVM 17 or newer.
 
-kt-mcpx is meant to be deleted: once the Kotlin SDK serves both eras on one endpoint itself, servers
+kt-mcpx is meant to be deleted: once the Kotlin SDK covers the whole table itself, servers
 drop the dependency, the `dualEra` line and the stdio call, and this repository is archived. Issues
 outside that scope (a dual-era bridge for SDK users) are closed with a pointer to the SDK.
 
@@ -110,10 +113,13 @@ goes to the bridge. Every other line goes to one long-lived SDK session, as befo
 
 - `server/discover` is built from the server's own `initialize` answer. It advertises only what kt-mcpx
   serves, so the legacy `tasks` capability is left out, and `io.modelcontextprotocol/tasks` appears
-  under `extensions` only when [`kt-mcpx-tasks`](#tasks) is installed.
+  under `extensions` only when [`kt-mcpx-tasks`](#tasks) is installed. The SDK's experimental Skills
+  extension is left out too: `skills/list`, `skills/get` and `resources/directory/read` get -32601.
 - Every result gets `resultType`, server info in `_meta`, and `ttlMs`/`cacheScope` on the cacheable
-  methods (default: 60 s, private). `Tool.execution` is removed from `tools/list`.
-- A resource that does not exist is -32602 with the URI in `data` (the SDK's -32002 is retired).
+  methods (default: 60 s, private). The bridge's own `cache` settings decide these: the SDK drops a `ttlMs`
+  or `cacheScope` a handler sets on its result. `Tool.execution` is removed from `tools/list`.
+- A tool that is not registered is -32602, and so is a resource that does not exist, with the URI in
+  `data`.
 - Request errors follow the 2026-07-28 binding: `_meta`, header and version problems are 400 (-32602,
   -32020, -32022), and unknown or removed methods are 404 (-32601).
 - Custom headers (SEP-2243): put `"x-mcp-header": "Region"` on a string, integer or boolean property

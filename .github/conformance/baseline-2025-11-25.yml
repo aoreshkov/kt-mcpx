@@ -10,4 +10,4 @@ server:
   - elicitation-sep1330-enums
 
 # Run but never scored, so not listed: json-schema-2020-12 (pending), whose input schema SDK
-# 0.16.0's ToolSchema cannot carry.
+# 0.17.0's ToolSchema cannot carry.

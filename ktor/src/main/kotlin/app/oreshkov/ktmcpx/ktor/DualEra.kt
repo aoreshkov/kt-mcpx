@@ -29,8 +29,8 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readBuffer
 import io.ktor.utils.io.writeStringUtf8
+import io.modelcontextprotocol.kotlin.sdk.types.HANDSHAKE_PROTOCOL_VERSIONS
 import io.modelcontextprotocol.kotlin.sdk.types.Method
-import io.modelcontextprotocol.kotlin.sdk.types.SUPPORTED_PROTOCOL_VERSIONS
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
@@ -171,8 +171,8 @@ public val DEFAULT_KEEP_ALIVE: Duration = 30.seconds
  * 5. `Mcp-Method` is present with a version header kt-mcpx does not know: modern, so the bridge answers
  *    -32022.
  * 6. Otherwise legacy. That includes `Mcp-Method` without any version header: a 2026-07-28 client always
- *    sends the header, while the Kotlin SDK 0.16.0 client sends `Mcp-Method` on every POST but never the
- *    version, and has no session id on a stateless route.
+ *    sends the header, while older Kotlin SDK clients (0.16.0) send `Mcp-Method` on every POST but never
+ *    the version, and have no session id on a stateless route.
  *
  * A constant-quality match, so the route under it outranks a sibling `post {}` (method selectors are
  * transparent). It never reads the body.
@@ -185,7 +185,7 @@ internal object ModernRequestSelector : RouteSelector() {
         val version = headers[ModernHeaderNames.PROTOCOL_VERSION]
         val method = headers[ModernHeaderNames.METHOD]
         return when {
-            version in SUPPORTED_PROTOCOL_VERSIONS -> false
+            version in HANDSHAKE_PROTOCOL_VERSIONS -> false
             version in ModernProtocol.SUPPORTED_VERSIONS -> true
             MCP_SESSION_ID_HEADER in headers -> false
             method == Method.Defined.Initialize.value -> false
@@ -337,9 +337,8 @@ private const val MAX_BODY_SIZE: Long = Int.MAX_VALUE - 8L
 private suspend fun RoutingContext.readBody(limit: Long): String? {
     val declared = call.request.contentLength()
     if (declared != null && declared > limit) return null
-    // One byte past the limit tells a body over it; with the limit capped, that still fits an Int, which
-    // is all Ktor 3.5 (what the SDK brings) reads at once.
-    val bytes = call.receiveChannel().readBuffer((limit + 1).toInt()).readByteArray()
+    // One byte past the limit tells a body over it.
+    val bytes = call.receiveChannel().readBuffer(limit + 1).readByteArray()
     return if (bytes.size > limit) null else bytes.decodeToString()
 }
 

@@ -1,6 +1,7 @@
 package app.oreshkov.ktmcpx.internal
 
 import io.modelcontextprotocol.kotlin.sdk.server.Server
+import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCMessage
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCNotification
 import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCRequest
@@ -25,7 +26,7 @@ import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
-/** The revision the synthetic `initialize` asks for: the newest one SDK 0.16.0 serves. */
+/** The revision the synthetic `initialize` asks for: the newest one SDK 0.17.0 reaches through a handshake. */
 internal const val LEGACY_PROTOCOL_VERSION: String = "2025-11-25"
 
 private val INITIALIZE_ID = RequestId("kt-mcpx-initialize")
@@ -113,7 +114,7 @@ internal class SyntheticSession(
         try {
             val initializeResult = transport.initialize()
             capabilities = initializeResult.obj("capabilities")
-            return block(initializeResult) { request -> transport.forward(request) }
+            return block(initializeResult) { request -> transport.forward(session, request) }
         } finally {
             withContext(NonCancellable) {
                 if (registries.changedWithNotice(server, capabilities)) awaitListChanged(listChanged)
@@ -142,8 +143,9 @@ internal class SyntheticSession(
         initializeSession(clientCapabilities, clientInfo ?: SYNTHETIC_CLIENT_INFO)
 
     /** Forwards [request] under this session's [forwardedId], whatever id it carries. */
-    private suspend fun InMemoryServerTransport.forward(request: JsonObject): SyntheticOutcome = coroutineScope {
+    private suspend fun InMemoryServerTransport.forward(session: ServerSession, request: JsonObject): SyntheticOutcome = coroutineScope {
         val rpcRequest = request.with("id", McpIdJson.encode(forwardedId)).toRpcMessage() as JSONRPCRequest
+        keepCapabilityErrors(session, rpcRequest, clientCapabilities)
         val reply = async { exchange(rpcRequest) }
         // Settles once a question has arrived and no other one followed within the window.
         val questionsSettled = async {
@@ -177,7 +179,7 @@ private val LIST_CHANGED_WAIT: Duration = 500.milliseconds
 private val LIST_CHANGED_QUIET: Duration = 50.milliseconds
 
 /**
- * Works around an SDK 0.16.0 race: closing a session clears its connection before it cancels the
+ * Works around an SDK 0.17.0 race (kotlin-sdk#1225): closing a session clears its connection before it cancels the
  * session's notification job, so a `list_changed` being delivered at that moment throws
  * "Not connected" as an uncaught exception. A registry change during the call starts such a delivery
  * to this very session, so the session stays open until the notification has arrived and no further
