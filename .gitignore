@@ -14,7 +14,7 @@ out/
 local.properties
 
 # Private analysis/plan docs and generated reports: never commit
-docs/
+docs/private/
 
 # Claude Code: keep shareable config tracked, ignore personal/local files
 .claude/settings.local.json
