@@ -31,14 +31,14 @@ bugs and feature requests to [issues](https://github.com/aoreshkov/kt-mcpx/issue
 
 ## When to use it
 
-The Kotlin SDK is adding 2026-07-28 support over several releases. As of 2026-12-25, 0.17.0 is out, and
+The Kotlin SDK is adding 2026-07-28 support over several releases. As of 2026-12-31, 0.17.1 is out, and
 its [milestones](https://github.com/modelcontextprotocol/kotlin-sdk/milestones) place the rest as
 follows (milestones carry no dates and can move):
 
 | Feature | kt-mcpx | Kotlin SDK |
 |---|---|---|
 | 2026-07-28 and legacy clients on one endpoint: tools, prompts, resources, completions | 0.1 | 0.17.0 (released), on stdio and `mcpStatelessStreamableHttp` |
-| The same next to `mcpStreamableHttp`, which keeps legacy sessions | 0.1 | not in 0.17.0 |
+| The same next to `mcpStreamableHttp`, which keeps legacy sessions | 0.1 | not in 0.17 |
 | `subscriptions/listen` | 0.2 | 0.18.0 |
 | MRTR (`input_required`): elicitation, sampling and roots for 2026-07-28 clients | 0.2 | 0.18.0 |
 | Tasks extension | 0.3 | 0.23.0 |

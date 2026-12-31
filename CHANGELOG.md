@@ -8,6 +8,13 @@ API incompatibly, and each minor version is built against exactly one Kotlin SDK
 
 ## [Unreleased]
 
+### Changed
+
+- kt-mcpx is now built against Kotlin SDK 0.17.1, which fixes resuming legacy Streamable HTTP streams when
+  several sessions share one `eventStore`. If you pass an `eventStore`, check the
+  [SDK's release notes](https://github.com/modelcontextprotocol/kotlin-sdk/releases/tag/0.17.1): stream
+  ids get longer, and `getStreamIdForEventId` must work.
+
 ## [0.4.0] - 2026-12-25
 
 Built against Kotlin SDK 0.17.
