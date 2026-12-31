@@ -65,8 +65,9 @@ change that makes it pass.
 - Sign your commits (GPG, SSH or S/MIME, see
   [GitHub's guide](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits)):
   `main` accepts only verified commits, so a pull request with an unsigned one can't be merged.
-- Keep a pull request to one change. CI must pass: a build on Linux and Windows, both conformance
-  revisions, and workflow linting.
+- Keep a commit to one change. To save CI runs, put small related changes, such as dependency updates,
+  in one pull request with a commit for each; a bigger change gets its own pull request.
+- CI must pass: a build on Linux and Windows, both conformance revisions, and workflow linting.
 - Every action in a workflow is pinned to a full commit SHA, with its version in a comment.
 
 ## License
